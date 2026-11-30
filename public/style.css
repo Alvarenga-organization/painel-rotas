@@ -121,3 +121,69 @@ table.pv td:first-child{font-weight:600;width:34%}
 .code{font:600 12px var(--f-mono);background:var(--surface2);border:1px solid var(--line);border-radius:5px;padding:0 6px;margin-right:6px;color:var(--ink)}
 .row .code{margin-right:6px}
 
+
+/* dia em operação */
+.daynav{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-right:6px;margin-right:2px;border-right:1px solid var(--line)}
+.daylbl{font:500 12px var(--f-body);color:var(--muted)}
+.daynav input[type=date]{width:auto;min-height:32px;padding:4px 8px;font:500 13px var(--f-mono)}
+.inline.wrap{flex-wrap:wrap}
+.tabs{flex-wrap:wrap;flex:none}
+.tabs button{flex:1 1 auto;padding:10px 8px;white-space:nowrap}
+.pin.fail{background:var(--done);opacity:.75;box-shadow:0 0 0 3px var(--warn),0 1px 4px rgba(0,0,0,.4)}
+.pin.now{box-shadow:0 0 0 3px var(--accent),0 1px 4px rgba(0,0,0,.4)}
+.row.failed .who{color:var(--muted)}
+.row.failed .num{background:var(--warn)}
+/* semana */
+.wday{border:1px solid var(--line);border-radius:8px;margin-bottom:8px;background:var(--surface)}
+.wday.today{border-color:var(--accent)}
+.wday>summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;padding:10px 12px;cursor:pointer}
+.wday>summary .wtitle{font:600 14px var(--f-display)}
+.wday>summary .meta{font:400 12px var(--f-mono);color:var(--muted)}
+.wday>.inline{padding:0 12px 8px;flex-wrap:wrap}
+.wrow{display:grid;grid-template-columns:22px minmax(0,1fr) 138px;gap:8px;align-items:center;padding:8px 12px;border-top:1px solid var(--line)}
+.wrow input[type=checkbox]{width:18px;height:18px;min-height:0}
+.wrow input[type=date]{min-height:32px;padding:4px 6px;font:12px var(--f-mono)}
+.wrow.closed .who{color:var(--muted)}
+.wrow .chips{margin-top:3px}
+.movebar{position:sticky;top:0;z-index:5;border-color:var(--accent);background:var(--surface)}
+.movebar input[type=date]{width:auto}
+/* resultados */
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.stat{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:grid;gap:2px;background:var(--surface)}
+.stat .lbl{font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+.stat b{font:600 24px/1.1 var(--f-display);font-variant-numeric:tabular-nums}
+.stat small{font-size:12px;color:var(--muted)}
+.stat.hero{grid-column:1/-1;border-left:4px solid var(--accent)}
+.stat.hero b{font-size:32px}
+.stat.ok{border-left:4px solid var(--good)}
+.stat.warn{border-left:4px solid var(--warn)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--ink)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{display:inline-block;width:14px;height:10px;border-radius:3px}
+.sw.ok,.pvfill i.ok{background:var(--good)}
+.sw.pend,.pvfill i.pend{background:var(--done)}
+.sw.fail,.pvfill i.fail{background:repeating-linear-gradient(135deg,var(--warn) 0 3px,color-mix(in srgb,var(--warn) 45%,var(--surface)) 3px 6px)}
+.pvr{display:grid;gap:6px}
+.pvrow{display:grid;grid-template-columns:64px minmax(0,1fr) 92px;gap:8px;align-items:center;font-size:12px}
+.pvday{font:500 12px var(--f-mono);color:var(--muted)}
+.pvbar{height:16px;display:flex}
+.pvfill{display:flex;gap:2px;height:100%;min-width:2px}
+.pvfill i{display:block;height:100%;min-width:3px}
+.pvfill i:first-child{border-radius:4px 0 0 4px}
+.pvfill i:last-child{border-radius:0 4px 4px 0}
+.pvfill i:only-child{border-radius:4px}
+.pvval{font:500 12px var(--f-mono);text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
+.pvrow:hover .pvday{color:var(--ink)}
+table.tbl{border-collapse:collapse;width:100%;font-size:12px;margin-top:6px}
+table.tbl th,table.tbl td{border-bottom:1px solid var(--line);padding:5px 6px;text-align:left;overflow-wrap:anywhere}
+table.tbl th{font-weight:600;color:var(--muted);font-size:11px}
+table.tbl .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+table.tbl tr:last-child td{border-bottom:0}
+/* mapa de clientes */
+.cpop{display:grid;gap:4px;min-width:200px}
+.cpop .btn{justify-self:start;margin-top:4px}
+@media (forced-colors:active){.pvfill i,.sw{border:1px solid CanvasText}}
+.panel{grid-template-columns:minmax(0,1fr)}
+table.tbl th{overflow-wrap:normal;white-space:nowrap}
+table.tbl td:first-child{min-width:90px}
+.pvrow{grid-template-columns:74px minmax(0,1fr) 88px}

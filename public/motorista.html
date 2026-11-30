@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Rota do motorista</title>
+<title>Entregas do dia</title>
 <style>
 :root{--bg:#eef1f3;--surface:#fff;--surface2:#f4f7f8;--ink:#12202b;--muted:#566673;--line:#d6dde2;--accent:#1456d6;--accent-ink:#fff;--good:#12834f;--alta:#d4351c;--warn:#a55a00;color-scheme:light}
 @media (prefers-color-scheme: dark){:root{--bg:#0e1720;--surface:#16222d;--surface2:#1b2a37;--ink:#e7eef3;--muted:#93a4b1;--line:#2a3b49;--accent:#6aa2ff;--accent-ink:#0b1722;--good:#46c488;--alta:#ff7b66;--warn:#f0b35a;color-scheme:dark}}
@@ -50,11 +50,45 @@ textarea{min-height:64px;resize:vertical}
 .res{display:grid;gap:2px;text-align:left;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface2);color:var(--ink);font:15px system-ui,sans-serif;cursor:pointer;width:100%}
 .res[disabled]{opacity:.6;cursor:default}
 .linkbtn{background:none;border:0;padding:6px 0;color:var(--accent);font:600 15px system-ui,sans-serif;cursor:pointer;text-align:left;justify-self:start}
+/* entregas do dia */
+.daybar{display:grid;grid-template-columns:48px minmax(0,1fr) 48px;gap:8px;align-items:center}
+.daybar input{text-align:center;font-weight:600}
+.counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
+.counts div{border:1px solid var(--line);border-radius:10px;padding:8px 4px;background:var(--surface2)}
+.counts b{display:block;font-size:22px;line-height:1.1;font-variant-numeric:tabular-nums}
+.counts span{font-size:13px;color:var(--muted)}
+.counts .ok b{color:var(--good)} .counts .warn b{color:var(--warn)}
+.three{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.btn.good{background:var(--good);color:#fff;border-color:transparent}
+.btn.bad{color:var(--warn);border-color:currentColor}
+.stop{display:block;padding:0;border-bottom:1px solid var(--line)}
+.stop>summary{display:grid;grid-template-columns:30px minmax(0,1fr) auto;gap:10px;padding:12px 0;cursor:pointer;list-style:none;align-items:start}
+.stop>summary::-webkit-details-marker{display:none}
+.stop>summary::after{content:'▾';color:var(--muted);font-size:14px;padding-top:4px}
+.stop[open]>summary::after{content:'▴'}
+.stop .body{display:grid;gap:8px;padding:0 0 14px 40px}
+.stop.done .n{background:var(--good)}
+.stop.fail .n{background:var(--warn)}
+.stop.now .n{box-shadow:0 0 0 3px var(--surface),0 0 0 5px var(--accent)}
+.stop.done .who,.stop.fail .who{color:var(--muted)}
+.reasons{display:grid;gap:6px}
+.reasons label{display:flex;align-items:center;gap:10px;font-weight:500;min-height:44px;padding:4px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface2)}
+.reasons input{width:22px;height:22px;min-height:0;flex:none}
+a.tel{color:var(--accent);font-weight:600}
 </style>
 </head>
 <body>
 <main>
-  <header><h1 id="title">Rota do motorista</h1><p class="muted" id="sub">Carregando…</p></header>
+  <header><h1 id="title">Entregas do dia</h1><p class="muted" id="sub">Carregando…</p></header>
+  <section class="card">
+    <div class="daybar">
+      <button class="btn small" id="d-prev" type="button" aria-label="Dia anterior">◀</button>
+      <input type="date" id="d-day" aria-label="Dia das entregas">
+      <button class="btn small" id="d-next" type="button" aria-label="Dia seguinte">▶</button>
+    </div>
+    <button class="linkbtn" id="d-today" type="button" hidden>Voltar para hoje</button>
+    <div class="counts" id="counts"></div>
+  </section>
   <section class="card">
     <div class="gps"><span class="dot" id="dot"></span><span id="gpstext">Localização não compartilhada</span></div>
     <button class="btn primary" id="btn-gps" type="button">Compartilhar minha localização</button>
@@ -63,12 +97,26 @@ textarea{min-height:64px;resize:vertical}
   </section>
   <section id="next"></section>
 
+  <section class="card" id="failbox" hidden>
+    <h2>Por que não foi entregue?</h2>
+    <p class="muted" id="failwho"></p>
+    <div class="reasons" id="reasons" role="radiogroup" aria-label="Motivo"></div>
+    <label><span>Observação <span class="muted" id="notereq">(opcional)</span></span><textarea id="failnote" maxlength="300" placeholder="Ex.: voltar depois das 14h"></textarea></label>
+    <div class="three"><button class="btn" id="fail-cancel" type="button">Cancelar</button><button class="btn primary" id="fail-ok" type="button">Registrar</button></div>
+  </section>
+
   <section class="card" id="routebox" hidden>
-    <h2>Minha rota</h2>
+    <h2 id="routetitle">Minha rota</h2>
     <button class="btn primary" id="btn-opt" type="button" hidden>Otimizar minha rota</button>
     <p class="muted" id="optnote" hidden></p>
     <ul class="stops" id="list"></ul>
     <p class="muted" id="routehint"></p>
+  </section>
+
+  <section class="card" id="carrybox" hidden>
+    <h2>Terminou o dia?</h2>
+    <p class="muted" id="carrytxt"></p>
+    <button class="btn" id="btn-carry" type="button">Enviar não entregues para amanhã</button>
   </section>
 
   <section class="card" id="addbox" hidden>
@@ -97,73 +145,165 @@ function h(tag, props = {}, ...kids) {
 const token = location.pathname.split('/').pop();
 const fmtMin = m => (m < 60 ? Math.round(m) + ' min' : Math.floor(m / 60) + ' h ' + String(Math.round(m % 60)).padStart(2, '0'));
 const fmtKm = km => km.toFixed(1).replace('.', ',') + ' km';
-let data = null, watchId = null, lastPos = null, lastSent = 0, sharing = false, wake = null;
+const fmtHour = t => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const addDays = (s, n) => { const d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const WD = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+const dayName = s => (data && s === data.today ? 'hoje' : data && s === addDays(data.today, 1) ? 'amanhã' : WD[new Date(s + 'T12:00:00Z').getUTCDay()] + ', ' + s.slice(8, 10) + '/' + s.slice(5, 7));
+const isOpen = s => s.status === 'pendente' || s.status === 'em_andamento';
+let data = null, day = '', watchId = null, lastPos = null, lastSent = 0, sharing = false, wake = null, failStop = null, expanded = new Set();
 
 async function call(path, body, method) {
-  const r = await fetch('/api/driver/' + token + (path ? '/' + path : ''), body ? { method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+  const r = await fetch('/api/driver/' + token + (path ? (path[0] === '?' ? '' : '/') + path : ''), body ? { method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'Erro ' + r.status);
   return j;
 }
 const say = t => { $('#msg').textContent = t || ''; };
 async function load() {
-  try { data = await call(''); render(); }
-  catch (e) { $('#sub').textContent = e.message; $('#next').replaceChildren(); ['#routebox', '#addbox'].forEach(s => { $(s).hidden = true; }); }
+  try {
+    const wasToday = data && day === data.today;
+    data = await call(day ? '?date=' + day : '');
+    /* Virou o dia com a tela em "hoje": acompanha. */
+    if (wasToday && data.date !== data.today) { day = data.today; data = await call('?date=' + day); }
+    day = data.date; render();
+  }
+  catch (e) { $('#sub').textContent = e.message; $('#next').replaceChildren(); ['#routebox', '#addbox', '#carrybox'].forEach(s => { $(s).hidden = true; }); }
 }
+function setDay(d) { day = d; expanded.clear(); closeFail(); $('#optnote').hidden = true; load(); }
+$('#d-prev').addEventListener('click', () => setDay(addDays(day, -1)));
+$('#d-next').addEventListener('click', () => setDay(addDays(day, 1)));
+$('#d-day').addEventListener('change', e => { if (e.target.value) setDay(e.target.value); });
+$('#d-today').addEventListener('click', () => setDay(data.today));
+
 function render() {
-  const v = data.vehicle;
-  $('#title').textContent = v.name + (v.plate ? ' · ' + v.plate : '');
-  $('#sub').textContent = v.driver ? 'Motorista: ' + v.driver : 'Sua rota de hoje';
-  $('#addbox').hidden = false;
-  const pend = data.stops.filter(s => s.status === 'pendente'), done = data.stops.length - pend.length, box = $('#next');
-  box.replaceChildren();
-  if (!data.stops.length) box.append(h('div', { class: 'card' }, h('div', { class: 'big' }, 'Sem paradas por enquanto'), h('p', { class: 'muted' }, 'Adicione os clientes que vai visitar logo abaixo, ou aguarde o escritório gerar a rota.')));
-  else if (!pend.length) box.append(h('div', { class: 'card' }, h('div', { class: 'big' }, 'Rota concluída'), h('p', { class: 'muted' }, done + ' de ' + data.stops.length + ' paradas feitas. Volte ao depósito.')));
+  const v = data.vehicle, isToday = day === data.today, past = day < data.today, future = day > data.today;
+  $('#title').textContent = 'Entregas de ' + dayName(day);
+  $('#sub').textContent = v.name + (v.plate ? ' · ' + v.plate : '') + (v.driver ? ' · ' + v.driver : '');
+  $('#d-day').value = day; $('#d-today').hidden = isToday;
+  const st = data.stops, ok = st.filter(s => s.status === 'entregue').length, nok = st.filter(s => s.status === 'nao_entregue').length, open = st.filter(isOpen);
+  $('#counts').replaceChildren(h('div', { class: 'ok' }, h('b', {}, ok), h('span', {}, 'entregues')), h('div', { class: 'warn' }, h('b', {}, nok), h('span', {}, 'não entregues')), h('div', {}, h('b', {}, open.length), h('span', {}, 'pendentes')));
+  $('#addbox').hidden = past;
+  const box = $('#next'); box.replaceChildren();
+  if (!st.length) box.append(h('div', { class: 'card' }, h('div', { class: 'big' }, 'Sem entregas ' + (isToday ? 'hoje' : 'neste dia')), h('p', { class: 'muted' }, past ? 'Não houve entregas planejadas para você neste dia.' : 'Adicione os clientes que vai visitar logo abaixo, ou aguarde o escritório planejar as entregas.')));
+  else if (!open.length) box.append(h('div', { class: 'card' }, h('div', { class: 'big' }, 'Rota concluída'), h('p', { class: 'muted' }, ok + ' entregue' + (ok === 1 ? '' : 's') + (nok ? ' e ' + nok + ' não entregue' + (nok === 1 ? '' : 's') : '') + ' de ' + st.length + '.' + (isToday ? ' Volte ao depósito.' : ''))));
+  else if (future) box.append(h('div', { class: 'card' }, h('div', { class: 'big' }, open.length + ' entrega' + (open.length > 1 ? 's' : '') + ' planejada' + (open.length > 1 ? 's' : '')), h('p', { class: 'muted' }, 'Este dia ainda não chegou. Você pode conferir a lista, mudar a ordem e incluir clientes; os registros de entrega ficam liberados no dia.')));
   else {
-    const s = pend[0], dest = s.lat + ',' + s.lng;
+    const s = open.find(x => x.status === 'em_andamento') || open[0];
     box.append(h('div', { class: 'card' },
-      h('span', { class: 'muted' }, 'Próxima parada · ' + (done + 1) + ' de ' + data.stops.length),
+      h('span', { class: 'muted' }, (s.status === 'em_andamento' ? 'Em andamento' : 'Próxima entrega') + ' · ' + (st.length - open.length + 1) + ' de ' + st.length),
       h('div', { class: 'big' }, s.client), h('div', {}, s.address),
-      s.notes ? h('div', { class: 'muted' }, 'Obs.: ' + s.notes) : null,
-      h('div', { class: 'chips' }, s.priority === 'alta' ? h('span', { class: 'chip alta' }, 'Prioridade alta') : null,
-        s.etaMin != null ? h('span', { class: 'chip' }, 'Chegada em cerca de ' + fmtMin(s.etaMin)) : null,
-        s.geoStatus === 'pendente' ? h('span', { class: 'chip' }, 'Localizando endereço…') : null),
-      s.lat != null ? h('div', { class: 'two' },
-        h('a', { class: 'btn', href: 'https://waze.com/ul?ll=' + dest + '&navigate=yes', target: '_blank', rel: 'noopener' }, 'Abrir no Waze'),
-        h('a', { class: 'btn', href: 'https://www.google.com/maps/dir/?api=1&destination=' + dest + '&travelmode=driving', target: '_blank', rel: 'noopener' }, 'Google Maps')) : null,
-      h('button', { class: 'btn primary', type: 'button', onclick: ev => deliver(s, ev.currentTarget) }, 'Entreguei')));
+      ...stopInfo(s),
+      navButtons(s),
+      ...statusButtons(s, true)));
   }
   renderRoute();
+  const carry = !future && st.some(s => isOpen(s) || (s.status === 'nao_entregue' && !s.rescheduled));
+  $('#carrybox').hidden = !carry;
+  if (carry) {
+    const n = st.filter(s => isOpen(s) || (s.status === 'nao_entregue' && !s.rescheduled)).length, to = addDays(day, 1) < data.today ? data.today : addDays(day, 1);
+    $('#carrytxt').textContent = n + ' entrega' + (n > 1 ? 's' : '') + ' não ' + (n > 1 ? 'foram entregues' : 'foi entregue') + '. Ao enviar, elas ficam registradas como não entregues ' + (isToday ? 'hoje' : 'neste dia') + ' e entram na sua lista de ' + dayName(to) + '.';
+    $('#btn-carry').textContent = 'Enviar não entregues para ' + dayName(to);
+  }
+}
+function stopInfo(s) {
+  const phones = (s.phone || '').split(/[\/,;]/).map(p => p.trim()).filter(Boolean);
+  return [
+    phones.length ? h('div', {}, 'Telefone: ', ...phones.flatMap((p, i) => [i ? ' · ' : '', h('a', { class: 'tel', href: 'tel:' + p.replace(/[^\d+]/g, '') }, p)])) : null,
+    s.notes ? h('div', { class: 'muted' }, 'Obs.: ' + s.notes) : null,
+    h('div', { class: 'chips' },
+      s.code ? h('span', { class: 'chip' }, 'Cód. ' + s.code) : null,
+      s.priority === 'alta' && isOpen(s) ? h('span', { class: 'chip alta' }, 'Prioridade alta') : null,
+      isOpen(s) && s.etaMin != null ? h('span', { class: 'chip' }, 'Chegada em cerca de ' + fmtMin(s.etaMin)) : null,
+      s.geoStatus === 'pendente' ? h('span', { class: 'chip' }, 'Localizando endereço…') : null,
+      s.geoStatus === 'falhou' ? h('span', { class: 'chip warn' }, 'Endereço não localizado no mapa') : null,
+      s.approx ? h('span', { class: 'chip warn' }, 'Posição aproximada') : null,
+      s.status === 'entregue' ? h('span', { class: 'chip ok' }, 'Entregue' + (s.deliveredAt ? ' às ' + fmtHour(s.deliveredAt) : '')) : null,
+      s.status === 'nao_entregue' ? h('span', { class: 'chip warn' }, 'Não entregue' + (s.failReason ? ': ' + s.failReason : '')) : null,
+      s.status === 'em_andamento' ? h('span', { class: 'chip ok' }, 'Em andamento') : null,
+      s.rescheduled ? h('span', { class: 'chip' }, 'Enviada para outro dia') : null),
+    s.failNote ? h('div', { class: 'muted' }, 'Sua observação: ' + s.failNote) : null
+  ];
+}
+function navButtons(s) {
+  if (s.lat == null || !isOpen(s)) return null;
+  const dest = s.lat + ',' + s.lng;
+  return h('div', { class: 'two' },
+    h('a', { class: 'btn', href: 'https://waze.com/ul?ll=' + dest + '&navigate=yes', target: '_blank', rel: 'noopener' }, 'Abrir no Waze'),
+    h('a', { class: 'btn', href: 'https://www.google.com/maps/dir/?api=1&destination=' + dest + '&travelmode=driving', target: '_blank', rel: 'noopener' }, 'Google Maps'));
+}
+/* Botões de situação: só a partir do dia da entrega. */
+function statusButtons(s, big) {
+  if (day > data.today) return [];
+  const cls = big ? 'btn' : 'btn small';
+  if (isOpen(s)) return [
+    s.status === 'pendente' ? h('button', { class: cls, type: 'button', onclick: ev => setStatus(s, 'em_andamento', ev.currentTarget) }, 'Iniciar esta entrega') : null,
+    h('div', { class: 'three' },
+      h('button', { class: cls + ' good', type: 'button', onclick: ev => setStatus(s, 'entregue', ev.currentTarget) }, 'Entreguei'),
+      h('button', { class: cls + ' bad', type: 'button', onclick: () => openFail(s) }, 'Não entreguei'))];
+  if (s.rescheduled) return [];
+  return [h('button', { class: 'btn small', type: 'button', onclick: ev => { if (confirm('Desfazer o registro de ' + s.client + ' e voltar para pendente?')) setStatus(s, 'pendente', ev.currentTarget); } }, 'Desfazer registro')];
 }
 function renderRoute() {
   const ul = $('#list'); ul.replaceChildren();
   $('#routebox').hidden = !data.stops.length;
-  const pend = data.stops.filter(s => s.status === 'pendente');
+  $('#routetitle').textContent = 'Sequência de entregas';
+  const open = data.stops.filter(isOpen), past = day < data.today;
   data.stops.forEach(s => {
-    const done = s.status === 'entregue', pi = pend.indexOf(s);
-    ul.append(h('li', { class: 'stop' + (done ? ' done' : '') },
-      h('span', { class: 'n' }, done ? '✓' : s.order),
-      h('div', {},
-        h('div', { class: 'who' }, s.code ? h('span', { class: 'code' }, s.code) : null, s.client),
-        h('div', { class: 'addr' }, s.address),
-        (s.geoStatus !== 'ok' || (!done && s.etaMin != null)) ? h('div', { class: 'chips', style: 'margin-top:4px' },
-          s.geoStatus === 'pendente' ? h('span', { class: 'chip' }, 'Localizando…') : null,
-          s.geoStatus === 'falhou' ? h('span', { class: 'chip warn' }, 'Endereço não localizado no mapa') : null,
-          !done && s.etaMin != null ? h('span', { class: 'chip' }, 'em ' + fmtMin(s.etaMin)) : null) : null,
-        h('div', { class: 'acts' },
-          !done ? h('button', { class: 'btn small icon', type: 'button', 'aria-label': 'Subir ' + s.client, title: 'Subir', disabled: pi <= 0, onclick: ev => move(s, -1, ev.currentTarget) }, '↑') : null,
-          !done ? h('button', { class: 'btn small icon', type: 'button', 'aria-label': 'Descer ' + s.client, title: 'Descer', disabled: pi >= pend.length - 1, onclick: ev => move(s, 1, ev.currentTarget) }, '↓') : null,
-          !done && s.canRemove ? h('button', { class: 'btn small icon', type: 'button', 'aria-label': 'Tirar ' + s.client + ' da rota', title: 'Tirar da rota', onclick: ev => removeStop(s, ev.currentTarget) }, '×') : null))));
+    const done = s.status === 'entregue', fail = s.status === 'nao_entregue', pi = open.indexOf(s);
+    const det = h('details', { class: 'stop' + (done ? ' done' : fail ? ' fail' : s.status === 'em_andamento' ? ' now' : ''), open: expanded.has(s.id), ontoggle: e => { if (e.target.open) expanded.add(s.id); else expanded.delete(s.id); } },
+      h('summary', {},
+        h('span', { class: 'n' }, done ? '✓' : fail ? '✕' : s.order),
+        h('div', {},
+          h('div', { class: 'who' }, s.code ? h('span', { class: 'code' }, s.code) : null, s.client),
+          h('div', { class: 'addr' }, s.address),
+          h('div', { class: 'chips', style: 'margin-top:4px' },
+            done ? h('span', { class: 'chip ok' }, 'Entregue' + (s.deliveredAt ? ' ' + fmtHour(s.deliveredAt) : '')) : null,
+            fail ? h('span', { class: 'chip warn' }, 'Não entregue' + (s.failReason ? ': ' + s.failReason : '')) : null,
+            s.status === 'em_andamento' ? h('span', { class: 'chip ok' }, 'Em andamento') : null,
+            isOpen(s) && s.etaMin != null ? h('span', { class: 'chip' }, 'em ' + fmtMin(s.etaMin)) : null))),
+      h('div', { class: 'body' },
+        ...stopInfo(s),
+        navButtons(s),
+        ...statusButtons(s, false),
+        isOpen(s) && !past ? h('div', { class: 'acts' },
+          h('button', { class: 'btn small icon', type: 'button', 'aria-label': 'Subir ' + s.client, title: 'Subir', disabled: pi <= 0, onclick: ev => move(s, -1, ev.currentTarget) }, '↑'),
+          h('button', { class: 'btn small icon', type: 'button', 'aria-label': 'Descer ' + s.client, title: 'Descer', disabled: pi >= open.length - 1, onclick: ev => move(s, 1, ev.currentTarget) }, '↓'),
+          s.canRemove ? h('button', { class: 'btn small', type: 'button', onclick: ev => removeStop(s, ev.currentTarget) }, 'Tirar da rota') : null) : null));
+    ul.append(h('li', {}, det));
   });
-  const canOpt = pend.filter(s => s.geoStatus === 'ok').length >= 2;
+  const canOpt = !past && open.filter(s => s.geoStatus === 'ok').length >= 2;
   $('#btn-opt').hidden = !canOpt;
   if (!canOpt) $('#optnote').hidden = true;
-  $('#routehint').textContent = pend.length > 1 ? 'Use ↑ e ↓ para mudar a ordem das visitas, ou "Otimizar minha rota" para o sistema escolher a ordem mais curta. A rota no mapa do escritório é refeita na hora.' : '';
+  $('#routehint').textContent = open.length > 1 && !past ? 'Toque numa entrega para ver os detalhes. Use ↑ e ↓ para mudar a ordem, ou "Otimizar minha rota" para o sistema escolher a ordem mais curta. A rota no mapa do escritório é refeita na hora.' : data.stops.length ? 'Toque numa entrega para ver os detalhes.' : '';
 }
-async function deliver(s, btn) {
-  btn.disabled = true;
-  try { await call('deliver', { id: s.id }); say(''); await load(); } catch (e) { say(e.message); btn.disabled = false; }
+async function setStatus(s, status, btn) {
+  if (btn) btn.disabled = true;
+  try { await call('status', { id: s.id, status }); say(''); await load(); } catch (e) { say(e.message); if (btn) btn.disabled = false; }
 }
+/* ---------------- não entregue: motivo ---------------- */
+function openFail(s) {
+  failStop = s;
+  $('#failwho').textContent = s.client + ' · ' + s.address;
+  $('#reasons').replaceChildren(...data.reasons.map((r, i) => h('label', {}, h('input', { type: 'radio', name: 'reason', value: r, onchange: () => { $('#notereq').textContent = r === 'Outro' ? '(obrigatória)' : '(opcional)'; } }), r)));
+  $('#failnote').value = ''; $('#notereq').textContent = '(opcional)';
+  $('#failbox').hidden = false; $('#failbox').scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+function closeFail() { failStop = null; $('#failbox').hidden = true; }
+$('#fail-cancel').addEventListener('click', closeFail);
+$('#fail-ok').addEventListener('click', async () => {
+  const r = document.querySelector('input[name=reason]:checked'), note = $('#failnote').value.trim();
+  if (!r) { say('Escolha o motivo.'); return; }
+  if (r.value === 'Outro' && !note) { say('Descreva o motivo na observação.'); $('#failnote').focus(); return; }
+  const b = $('#fail-ok'); b.disabled = true;
+  try { await call('status', { id: failStop.id, status: 'nao_entregue', reason: r.value, note }); say(''); closeFail(); await load(); }
+  catch (e) { say(e.message); } finally { b.disabled = false; }
+});
+$('#btn-carry').addEventListener('click', async () => {
+  if (!confirm($('#carrytxt').textContent + '\n\nConfirmar?')) return;
+  const b = $('#btn-carry'); b.disabled = true;
+  try { const r = await call('carry', { date: day }); say(''); alert(r.sent + ' entrega' + (r.sent > 1 ? 's' : '') + ' enviada' + (r.sent > 1 ? 's' : '') + ' para ' + dayName(r.next) + '.'); await load(); }
+  catch (e) { say(e.message); } finally { b.disabled = false; }
+});
 async function move(s, dir, btn) {
   btn.disabled = true;
   try { await call('stop-move', { id: s.id, dir }); await load(); } catch (e) { say(e.message); btn.disabled = false; }
@@ -182,7 +322,7 @@ $('#q').addEventListener('input', () => {
   qTimer = setTimeout(async () => {
     const seq = ++qSeq;
     try {
-      const { results } = await call('clients?q=' + encodeURIComponent(q));
+      const { results } = await call('clients?q=' + encodeURIComponent(q) + '&date=' + day);
       if (seq !== qSeq) return;
       const box = $('#qres'); box.replaceChildren();
       if (!results.length) { box.append(h('p', { class: 'muted' }, data && !data.hasClients ? 'O escritório ainda não cadastrou clientes. Use "Cliente sem cadastro" abaixo.' : 'Nenhum cliente com "' + q + '".')); return; }
@@ -199,7 +339,7 @@ $('#q').addEventListener('input', () => {
 async function addClient(c, btn) {
   btn.disabled = true;
   try {
-    await call('stop', { clientId: c.id });
+    await call('stop', { clientId: c.id, date: day });
     $('#q').value = ''; $('#qres').replaceChildren(); say('');
     await load();
   } catch (e) { say(e.message); btn.disabled = false; }
@@ -210,7 +350,7 @@ $('#btn-addnew').addEventListener('click', async () => {
   if (!client || !address) { say('Informe o nome e o endereço do cliente.'); return; }
   const b = $('#btn-addnew'); b.disabled = true;
   try {
-    await call('stop', { client, address });
+    await call('stop', { client, address, date: day });
     $('#n-name').value = ''; $('#n-addr').value = ''; $('#newbox').hidden = true; say('');
     await load();
   } catch (e) { say(e.message); } finally { b.disabled = false; }
@@ -220,16 +360,15 @@ $('#btn-addnew').addEventListener('click', async () => {
 $('#btn-opt').addEventListener('click', async () => {
   const b = $('#btn-opt'); b.disabled = true; b.textContent = 'Calculando…';
   try {
-    const r = await call('optimize', {});
+    const r = await call('optimize', { date: day });
     const saved = r.beforeKm - r.afterKm, note = $('#optnote');
     note.textContent = 'Rota otimizada ' + (r.fromGps ? 'a partir de onde você está' : 'a partir do depósito') + ': ' + r.stops + ' paradas, cerca de ' + fmtKm(r.afterKm) +
       (saved > 0.05 ? ' (' + fmtKm(saved) + ' a menos que antes).' : ' (a ordem já era a melhor).') +
-      (r.unlocated ? ' ' + r.unlocated + ' sem endereço localizado ficaram no fim.' : '') + (r.fromGps ? '' : ' Compartilhe a localização para otimizar a partir de onde você está.');
+      (r.unlocated ? ' ' + r.unlocated + ' sem endereço localizado ficaram no fim.' : '') + (r.fromGps || day !== data.today ? '' : ' Compartilhe a localização para otimizar a partir de onde você está.');
     note.hidden = false; say('');
     await load();
   } catch (e) { say(e.message); } finally { b.disabled = false; b.textContent = 'Otimizar minha rota'; }
 });
-
 /* ---------------- GPS ---------------- */
 function setGps(state, text) { $('#dot').className = 'dot ' + state; $('#gpstext').textContent = text; }
 async function send() {

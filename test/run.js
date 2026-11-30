@@ -328,6 +328,103 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
     assert.strictEqual((await dv('stop-remove', { id: avulso })).status, 200);
     assert.ok(!(await dv('')).body.stops.some(s => s.id === avulso)); ok('motorista retira parada que incluiu');
 
+    // ---------- planejamento por dia ----------
+    const addDays = (s, n) => { const d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+    st = (await call('GET', '/api/state')).body;
+    const today = st.today, tomorrow = addDays(today, 1), after = addDays(today, 2);
+    assert.match(today, /^\d{4}-\d{2}-\d{2}$/); assert.ok(st.deliveries.every(d => d.date === today)); ok('entregas sem data entram no dia de hoje');
+    const snapToday = () => call('GET', '/api/state').then(x => x.body.deliveries.filter(d => d.date === today).map(d => d.id + ':' + d.vehicleId + ':' + d.order).sort().join());
+    const snapBefore = await snapToday();
+    const mk = (n, date) => call('POST', '/api/deliveries', { client: 'Amanhã ' + n, address: 'Rua Plan ' + n, lat: -19.9 + n / 100, lng: -44.0 + n / 100, date });
+    for (let i = 1; i <= 4; i++) assert.strictEqual((await mk(i, tomorrow)).status, 201);
+    r = await mk(5, after); const dAfter = r.body.id; assert.strictEqual(r.body.date, after);
+    r = await call('POST', '/api/optimize', { date: tomorrow }); assert.strictEqual(r.status, 200, JSON.stringify(r.body)); assert.strictEqual(r.body.stops, 4); assert.strictEqual(r.body.date, tomorrow);
+    st = (await call('GET', '/api/state')).body;
+    assert.ok(st.deliveries.filter(d => d.date === tomorrow).every(d => d.vehicleId && d.order > 0));
+    assert.strictEqual(st.deliveries.find(d => d.id === dAfter).vehicleId, null);
+    assert.strictEqual(await snapToday(), snapBefore); ok('"Otimizar rotas" roteiriza só as entregas do dia escolhido');
+    let rt1 = (await call('GET', '/api/routes?date=' + tomorrow)).body, rt0 = (await call('GET', '/api/routes?date=' + today)).body;
+    assert.ok(Object.keys(rt1).length >= 1 && rt0[v1.id]); assert.deepStrictEqual((await call('GET', '/api/routes')).body, rt0); ok('rotas guardadas por dia (sem data = hoje)');
+    const tmr = st.deliveries.filter(d => d.date === tomorrow);
+    r = await call('PATCH', '/api/deliveries/' + tmr[0].id, { date: after }); assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.date, after); assert.strictEqual(r.body.vehicleId, null); ok('mudar o dia tira a entrega da rota do dia antigo');
+    r = await call('POST', '/api/deliveries/move', { ids: [tmr[1].id, tmr[2].id], date: after }); assert.strictEqual(r.body.moved, 2);
+    st = (await call('GET', '/api/state')).body; assert.strictEqual(st.deliveries.filter(d => d.date === after).length, 4);
+    assert.deepStrictEqual(st.deliveries.filter(d => d.date === tomorrow && d.vehicleId).map(d => d.order), [1]); ok('planejamento move várias entregas de dia e renumera a rota que ficou');
+
+    // ---------- entregas do dia: situação registrada pelo motorista ----------
+    r = await dv('stop', { clientId: ze.id, date: tomorrow }); assert.strictEqual(r.status, 201); const zeTomorrow = r.body.id;
+    assert.strictEqual((await dv('stop', { clientId: ze.id, date: addDays(today, -1) })).status, 400); ok('motorista inclui cliente em dia futuro, não no passado');
+    r = await call('GET', '/api/driver/' + tok + '?date=' + tomorrow, null, {}); assert.strictEqual(r.body.date, tomorrow);
+    assert.ok(r.body.stops.some(s => s.id === zeTomorrow) && r.body.stops.length < (await dv('')).body.stops.length + 5);
+    me = (await dv('')).body; assert.strictEqual(me.date, today); assert.ok(!me.stops.some(s => s.id === zeTomorrow)); ok('motorista vê as entregas do dia escolhido (padrão: hoje)');
+    assert.strictEqual((await dv('status', { id: zeTomorrow, status: 'entregue' })).status, 400); ok('entrega de dia futuro não pode ser registrada');
+    let open = me.stops.filter(s => s.status === 'pendente'); assert.ok(open.length >= 3, 'paradas abertas: ' + open.length);
+    assert.strictEqual((await dv('status', { id: open[0].id, status: 'em_andamento' })).status, 200);
+    assert.strictEqual((await dv('status', { id: open[1].id, status: 'em_andamento' })).status, 200);
+    me = (await dv('')).body;
+    assert.strictEqual(me.stops.find(s => s.id === open[0].id).status, 'pendente'); assert.strictEqual(me.stops.find(s => s.id === open[1].id).status, 'em_andamento'); ok('uma entrega em andamento por vez');
+    assert.strictEqual((await dv('status', { id: open[1].id, status: 'nao_entregue' })).status, 400);
+    assert.strictEqual((await dv('status', { id: open[1].id, status: 'nao_entregue', reason: 'Outro' })).status, 400);
+    assert.strictEqual((await dv('status', { id: open[1].id, status: 'nao_entregue', reason: 'Cliente ausente', note: 'portão fechado' })).status, 200);
+    assert.strictEqual((await dv('status', { id: open[0].id, status: 'entregue' })).status, 200);
+    me = (await dv('')).body; const nok = me.stops.find(s => s.id === open[1].id);
+    assert.deepStrictEqual([nok.status, nok.failReason, nok.failNote], ['nao_entregue', 'Cliente ausente', 'portão fechado']);
+    assert.ok(me.stops.find(s => s.id === open[0].id).deliveredAt > 0); ok('motorista registra entregue e não entregue (motivo obrigatório)');
+    assert.strictEqual((await dv('status', { id: open[0].id, status: 'pendente' })).status, 200);
+    assert.strictEqual((await dv('')).body.stops.find(s => s.id === open[0].id).status, 'pendente');
+    assert.strictEqual((await dv('status', { id: open[0].id, status: 'entregue' })).status, 200); ok('motorista desfaz um registro feito por engano');
+    assert.strictEqual((await dv('deliver', { id: open[2].id })).status, 200);
+    assert.strictEqual((await dv('')).body.stops.find(s => s.id === open[2].id).status, 'entregue'); ok('botão antigo "Entreguei" continua funcionando');
+    assert.strictEqual((await call('PATCH', '/api/deliveries/' + open[0].id, { date: tomorrow })).status, 400);
+    assert.strictEqual((await call('PATCH', '/api/deliveries/' + open[0].id, { vehicleId: v2.id })).status, 400);
+    r = await call('POST', '/api/deliveries/move', { ids: [open[0].id], date: tomorrow }); assert.strictEqual(r.body.moved, 0); ok('entrega concluída não muda de dia nem de veículo');
+
+    // ---------- planejado x realizado ----------
+    const rep = async (f, t) => (await call('GET', '/api/report?from=' + f + '&to=' + t)).body;
+    st = (await call('GET', '/api/state')).body;
+    const todays = st.deliveries.filter(d => d.date === today);
+    let rp = await rep(today, after);
+    assert.strictEqual(rp.days.length, 3); assert.strictEqual(rp.days[0].planned, todays.length);
+    assert.strictEqual(rp.days[0].delivered, todays.filter(d => d.status === 'entregue').length);
+    assert.strictEqual(rp.days[0].failed, 1); assert.strictEqual(rp.days[0].open, todays.filter(d => d.status === 'pendente' || d.status === 'em_andamento').length);
+    assert.strictEqual(rp.total.planned, rp.days.reduce((t, d) => t + d.planned, 0));
+    assert.deepStrictEqual(rp.reasons, [{ reason: 'Cliente ausente', count: 1 }]);
+    assert.ok(rp.vehicles.some(v => v.id === v1.id && v.delivered >= 2)); ok('planejado x realizado por dia, por veículo e por motivo');
+    assert.strictEqual((await call('GET', '/api/report?from=' + today + '&to=' + addDays(today, 200))).status, 400); ok('relatório limita o período');
+
+    // ---------- enviar não entregues para o dia seguinte ----------
+    const v1Left = (await dv('')).body.stops.filter(s => s.status === 'pendente' || s.status === 'em_andamento' || s.status === 'nao_entregue');
+    r = await dv('carry', { date: today }); assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    assert.strictEqual(r.body.sent, v1Left.length); assert.strictEqual(r.body.next, tomorrow);
+    me = (await dv('')).body;
+    assert.ok(me.stops.every(s => s.status === 'entregue' || (s.status === 'nao_entregue' && s.rescheduled)));
+    st = (await call('GET', '/api/state')).body;
+    const copies = st.deliveries.filter(d => d.date === tomorrow && d.rescheduledFrom);
+    assert.ok(copies.length >= v1Left.length - 1 && copies.every(d => d.status === 'pendente' && d.vehicleId === v1.id));
+    assert.strictEqual(st.deliveries.filter(d => d.date === tomorrow && d.clientId === ze.id).length, 1); ok('motorista envia o que não entregou para amanhã (histórico de hoje fica como não entregue)');
+    rp = await rep(today, today);
+    assert.strictEqual(rp.days[0].planned, todays.length); assert.ok(rp.reasons.some(x => x.reason === 'Reagendada'));
+    assert.strictEqual((await dv('carry', { date: today })).body.sent, 0); ok('reenviar não duplica');
+    const v2Left = st.deliveries.filter(d => d.date === today && d.vehicleId === v2.id && (d.status === 'pendente' || d.status === 'em_andamento')).length;
+    r = await call('POST', '/api/day/carry-over', { date: today }); assert.strictEqual(r.status, 200); assert.ok(r.body.sent >= v2Left);
+    assert.strictEqual((await call('POST', '/api/day/carry-over', { date: after })).status, 400); ok('painel envia não entregues de todos os veículos (só de hoje para trás)');
+    st = (await call('GET', '/api/state')).body;
+    const histToday = st.deliveries.filter(d => d.date === today).length, openTomorrow = st.deliveries.filter(d => d.date === tomorrow && d.status === 'pendente').length;
+    r = await call('POST', '/api/day/delete-open', { date: tomorrow }); assert.strictEqual(r.body.deleted, openTomorrow);
+    st = (await call('GET', '/api/state')).body;
+    assert.strictEqual(st.deliveries.filter(d => d.date === tomorrow).length, 0); assert.strictEqual(st.deliveries.filter(d => d.date === today).length, histToday);
+    assert.ok(st.deliveries.filter(d => d.date === today && d.rescheduledTo).length === 0); ok('excluir pendentes do dia não toca no histórico');
+
+    // ---------- clientes no mapa e telefone ----------
+    r = await call('POST', '/api/clients/import', { rows: [{ code: '7001', client: 'Bar do Zé', street: 'Rua Epsilon 70', bairro: 'Centro', phone: '(31) 99999-1234 / 3333-4444' }] });
+    assert.strictEqual(r.body.updated, 1);
+    r = await call('GET', '/api/clients/map?date=' + today); assert.strictEqual(r.status, 200);
+    const zm = r.body.clients.find(c => c.code === '7001');
+    assert.ok(zm && zm.phone === '(31) 99999-1234 / 3333-4444' && zm.inDay === true && zm.lat != null); assert.ok(r.body.total >= r.body.clients.length); ok('mapa de clientes com telefone e marcação de quem está no dia');
+    assert.strictEqual((await dv('')).body.stops.find(s => s.code === '7001').phone, '(31) 99999-1234 / 3333-4444'); ok('motorista vê o telefone do cliente');
+    r = await call('POST', '/api/deliveries', { clientId: zm.id, client: zm.name, address: zm.address, date: after }); assert.strictEqual(r.status, 201); assert.strictEqual(r.body.geoStatus, 'ok');
+    assert.strictEqual((await call('POST', '/api/deliveries', { clientId: zm.id, client: zm.name, address: zm.address, date: after })).status, 409); ok('incluir cliente do mapa nas entregas de um dia (sem duplicar no mesmo dia)');
     // Google (opcional)
     const gport = port + 100, gdir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotasg-'));
     const gsrv = spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: gport, DATA_DIR: gdir, GEO_GAP_MS: '0', GOOGLE_MAPS_KEY: 'CHAVE-TESTE', PHOTON_URL: '', GOOGLE_GEOCODE_URL: 'http://localhost:' + fport + '/google', CEP_URL: 'http://localhost:' + fport + '/cep', VIACEP_URL: 'http://localhost:' + fport + '/viacep' }, stdio: ['ignore', 'ignore', 'inherit'] });
@@ -351,8 +448,25 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
     await wait(500); const saved = JSON.parse(fs.readFileSync(path.join(dir, 'data.json'), 'utf8'));
     assert.ok(saved.vehicles.length === 2 && saved.deliveries.length >= 14); ok('dados gravados em disco');
 
-    r = await call('POST', '/api/clear-day'); assert.strictEqual(r.status, 200);
-    st = (await call('GET', '/api/state')).body; assert.strictEqual(st.deliveries.length, 0); assert.strictEqual(st.vehicles.length, 2); ok('limpar o dia mantém veículos e depósito');
+    assert.strictEqual((await call('POST', '/api/clear-day')).status, 404); ok('"Limpar o dia" que apagava o histórico foi substituído');
+
+    // dados gravados por versões anteriores (sem data nas entregas, rotas por veículo)
+    const mdir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotasm-')), mport = port + 200;
+    fs.writeFileSync(path.join(mdir, 'data.json'), JSON.stringify({
+      vehicles: [{ id: 'aa11', name: 'Velha', token: 'b'.repeat(24), active: true, status: 'livre' }], clients: [], depot: { address: 'D', lat: -19.9, lng: -44 }, settings: { suffix: '' }, geocache: {}, cepcache: {},
+      deliveries: [{ id: 'd1', client: 'Antiga', address: 'Rua A', status: 'pendente', geoStatus: 'ok', lat: -19.9, lng: -44, vehicleId: 'aa11', order: 1, createdAt: 1 },
+        { id: 'd2', client: 'Entregue', address: 'Rua B', status: 'entregue', deliveredAt: Date.now(), geoStatus: 'ok', lat: -19.8, lng: -44, vehicleId: 'aa11', order: 2, createdAt: 2 }],
+      routes: { aa11: { geometry: [[-19.9, -44], [-19.8, -44]], distanceM: 1000, durationS: 60 } }, summary: { baselineKm: 2, optimizedKm: 1, stops: 1, vehicles: 1, at: 1 }
+    }));
+    const msrv = spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: mport, DATA_DIR: mdir, OSRM_URL: 'http://localhost:' + fport }, stdio: ['ignore', 'ignore', 'inherit'] });
+    try {
+      const mb = 'http://localhost:' + mport; for (let i = 0; i < 50; i++) { try { await fetch(mb + '/healthz'); break; } catch (e) { await wait(100); } }
+      const ms = await (await fetch(mb + '/api/state')).json();
+      assert.ok(ms.deliveries.length === 2 && ms.deliveries.every(d => d.date === ms.today));
+      const mr = await (await fetch(mb + '/api/routes')).json(); assert.ok(mr.aa11 && mr.aa11.distanceM === 1000);
+      assert.strictEqual(ms.summary.date, ms.today);
+      const md = await (await fetch(mb + '/api/driver/' + 'b'.repeat(24))).json(); assert.strictEqual(md.stops.length, 2); ok('dados antigos continuam valendo: entregas e rota entram no dia de hoje');
+    } finally { msrv.kill(); }
     console.log('\nTodos os testes passaram.');
     process.exitCode = 0;
   } catch (e) { console.error('\nFALHOU:', e.message); process.exitCode = 1; }

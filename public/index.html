@@ -24,8 +24,16 @@
   <main class="main">
     <section class="mapcol" aria-label="Mapa das entregas">
       <div class="toolbar">
+        <div class="daynav" role="group" aria-label="Dia em operação">
+          <button class="btn small" id="day-prev" type="button" aria-label="Dia anterior">◀</button>
+          <label class="daylbl" for="opday">Dia em operação</label>
+          <input type="date" id="opday" required>
+          <button class="btn small" id="day-next" type="button" aria-label="Dia seguinte">▶</button>
+          <button class="btn small" id="day-today" type="button">Hoje</button>
+        </div>
         <button class="btn primary" id="btn-opt" type="button">Otimizar rotas</button>
         <span class="hint" id="optnote"></span>
+        <button class="linkbtn" id="late" type="button" hidden></button>
       </div>
       <div id="map" role="application" aria-label="Mapa"></div>
     </section>
@@ -33,7 +41,10 @@
     <aside class="side">
       <div class="tabs" role="tablist">
         <button role="tab" id="t-del" aria-selected="true" aria-controls="p-del" type="button">Entregas</button>
+        <button role="tab" id="t-week" aria-selected="false" aria-controls="p-week" type="button">Semana</button>
+        <button role="tab" id="t-res" aria-selected="false" aria-controls="p-res" type="button">Resultados</button>
         <button role="tab" id="t-imp" aria-selected="false" aria-controls="p-imp" type="button">Clientes</button>
+        <button role="tab" id="t-cmap" aria-selected="false" aria-controls="p-cmap" type="button">Mapa de clientes</button>
         <button role="tab" id="t-veh" aria-selected="false" aria-controls="p-veh" type="button">Frota</button>
       </div>
 
@@ -57,19 +68,81 @@
               <div class="field"><label for="f-prio">Prioridade</label><select id="f-prio"><option value="normal">Normal</option><option value="alta">Alta</option></select></div>
               <div class="field"><label for="f-notes">Observação</label><input id="f-notes" maxlength="300" placeholder="Opcional"></div>
             </div>
+            <div class="field"><label for="f-date">Dia da entrega</label><input type="date" id="f-date" required>
+              <span class="hint">Por padrão, o dia em operação. Pode ser outro dia da semana; a entrega aparece na aba Semana.</span></div>
             <div class="field"><label for="f-veh">Veículo</label><select id="f-veh"><option value="">Definir no "Otimizar rotas"</option></select>
               <span class="hint">Escolha um veículo para incluir a entrega direto na rota dele, no fim das paradas — inclusive na rota montada pelo motorista.</span></div>
             <div class="inline"><button class="btn primary" id="btn-add" type="submit" style="flex:1">Adicionar entrega</button><button class="btn" id="btn-cancel" type="button" hidden>Cancelar</button></div>
           </form>
         </details>
         <div id="dlist"></div>
-        <div><button class="btn small" id="btn-clear" type="button">Limpar o dia</button></div>
+        <div class="card" id="dayend">
+          <h3>Fechar o dia</h3>
+          <p class="hint">Entregas concluídas (entregues e não entregues) nunca são apagadas: elas formam o histórico do Planejado x Realizado.</p>
+          <div class="inline wrap">
+            <button class="btn small" id="btn-carry" type="button">Enviar não entregues para o dia seguinte</button>
+            <button class="btn small" id="btn-delopen" type="button">Excluir pendentes do dia</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" id="p-week" role="tabpanel" aria-labelledby="t-week" hidden>
+        <div class="toolbar">
+          <button class="btn small" id="wk-prev" type="button" aria-label="Semana anterior">◀</button>
+          <h2 id="wk-title" style="flex:1;text-align:center"></h2>
+          <button class="btn small" id="wk-next" type="button" aria-label="Semana seguinte">▶</button>
+        </div>
+        <p class="hint">Distribua as entregas pelos dias da semana. Só entregas ainda não concluídas mudam de dia; ao mudar, saem da rota do dia antigo. Depois abra o dia e use "Otimizar rotas".</p>
+        <div class="card movebar" id="wk-movebar" hidden>
+          <span id="wk-selcount"></span>
+          <div class="inline"><input type="date" id="wk-to" aria-label="Mover para o dia"><button class="btn small primary" id="wk-move" type="button">Mover</button><button class="btn small" id="wk-clearsel" type="button">Limpar seleção</button></div>
+        </div>
+        <div id="wk-days"></div>
+      </div>
+
+      <div class="panel" id="p-res" role="tabpanel" aria-labelledby="t-res" hidden>
+        <div class="card">
+          <h3>Período</h3>
+          <div class="two">
+            <div class="field"><label for="r-from">De</label><input type="date" id="r-from"></div>
+            <div class="field"><label for="r-to">Até</label><input type="date" id="r-to"></div>
+          </div>
+          <div class="inline wrap">
+            <button class="btn small" type="button" data-range="day">Dia em operação</button>
+            <button class="btn small" type="button" data-range="week">Semana</button>
+            <button class="btn small" type="button" data-range="30">Últimos 30 dias</button>
+          </div>
+        </div>
+        <div class="stats" id="r-cards"></div>
+        <div class="card" id="r-chartcard">
+          <h3>Planejado x realizado por dia</h3>
+          <div class="legend" id="r-legend"></div>
+          <div class="pvr" id="r-chart"></div>
+          <details><summary class="hint">Ver em tabela</summary><table class="tbl" id="r-daytable"></table></details>
+        </div>
+        <div class="card"><h3>Por veículo</h3><table class="tbl" id="r-vehtable"></table></div>
+        <div class="card" id="r-reasoncard"><h3>Motivos de não entrega</h3><table class="tbl" id="r-reasons"></table></div>
+      </div>
+
+      <div class="panel" id="p-cmap" role="tabpanel" aria-labelledby="t-cmap" hidden>
+        <div class="card">
+          <h3>Clientes no mapa</h3>
+          <div class="field"><label for="cm-q">Buscar por código, nome ou endereço</label><input id="cm-q" maxlength="80" autocomplete="off"></div>
+          <div class="two">
+            <div class="field"><label for="cm-uf">Estado</label><select id="cm-uf"></select></div>
+            <div class="field"><label for="cm-city">Cidade</label><select id="cm-city"></select></div>
+          </div>
+          <div class="field"><label for="cm-bairro">Bairro</label><select id="cm-bairro"></select></div>
+          <div class="checks"><label><input type="checkbox" id="cm-day"> Só os que estão nas entregas do dia em operação</label></div>
+          <p class="hint" id="cm-count"></p>
+        </div>
+        <div id="cm-list"></div>
       </div>
 
       <div class="panel" id="p-imp" role="tabpanel" aria-labelledby="t-imp" hidden>
         <div class="card">
           <h3>Importar clientes do seu sistema</h3>
-          <p class="hint">Aceita .xls, .xlsx e .csv. O arquivo é lido no seu navegador, e só código, nome, endereço, bairro e CEP seguem para o sistema. Clientes com o mesmo código são atualizados, sem duplicar.</p>
+          <p class="hint">Aceita .xls, .xlsx e .csv. O arquivo é lido no seu navegador, e só código, nome, endereço, bairro, CEP, telefone e observação seguem para o sistema. Clientes com o mesmo código são atualizados, sem duplicar.</p>
           <div class="field"><label for="f-file">Arquivo</label><input id="f-file" type="file" accept=".xls,.xlsx,.csv"></div>
         </div>
         <div class="card" id="mapping" hidden>
@@ -87,8 +160,11 @@
             <div class="field"><label for="m-city">Cidade (se tiver)</label><select id="m-city"></select></div>
             <div class="field"><label for="m-uf">UF (se tiver)</label><select id="m-uf"></select></div>
           </div>
-          <div class="field"><label for="m-notes">Observação (opcional)</label><select id="m-notes"></select></div>
-          <div class="checks"><label><input type="checkbox" id="m-also"> Já incluir todos nas entregas de hoje</label></div>
+          <div class="two">
+            <div class="field"><label for="m-phone">Telefone (opcional)</label><select id="m-phone"></select></div>
+            <div class="field"><label for="m-notes">Observação (opcional)</label><select id="m-notes"></select></div>
+          </div>
+          <div class="checks"><label><input type="checkbox" id="m-also"> Já incluir todos nas entregas do dia em operação</label></div>
           <div><h3>Como os clientes vão ficar</h3><table class="pv" id="m-preview"></table></div>
           <p class="hint" id="m-hint"></p>
           <button class="btn primary" id="btn-import" type="button">Importar clientes</button>

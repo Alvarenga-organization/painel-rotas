@@ -6,7 +6,11 @@ Sistema para roteirizar entregas, ver os veículos no mapa em tempo real e impor
 - Cadastro de veículos, com um link pessoal para o celular de cada motorista (GPS em tempo real e botão "Entreguei").
 - Busca de endereço: digite, aperte Enter, escolha o resultado e veja a rota pelas ruas a partir do depósito.
 - Cadastro de clientes importado de planilha .xls, .xlsx ou .csv (código, nome e endereço). Ao criar uma entrega, digite o código ou o nome e o sistema sugere o cliente, com o endereço já localizado.
-- "Otimizar rotas": divide as entregas entre os veículos, ordena as paradas (prioridade alta primeiro) e desenha a rota pelas ruas com horário estimado de chegada.
+- "Otimizar rotas": divide as entregas do dia entre os veículos, ordena as paradas (prioridade alta primeiro) e desenha a rota pelas ruas com horário estimado de chegada.
+- Planejamento da semana: cada entrega tem o dia em que deve ser feita; distribua as entregas pelos dias e roteirize um dia de cada vez.
+- Entregas do dia no celular do motorista: sequência da rota, detalhes de cada cliente e registro de "em andamento", "entregue" e "não entregue" (com motivo).
+- Planejado x Realizado: quanto foi planejado, entregue, não entregue e ficou pendente, por dia e por veículo.
+- Mapa de clientes: todos os clientes cadastrados no mapa, com filtros por estado, cidade e bairro.
 
 ## Testar no seu computador
 1. Instale o Node.js 20 ou mais novo (nodejs.org).
@@ -64,11 +68,12 @@ Restaurar também salva o estado atual como backup, então dá para desfazer. De
 | `DATA_DIR` | Só sem banco: pasta do arquivo de dados, num disco persistente | `/var/data` |
 | `GOOGLE_MAPS_KEY` | Opcional. Chave da Geocoding API do Google para localizar clientes com mais precisão | `AIza...` |
 | `COUNTRY_CODES` | Limita a busca ao país (padrão `br`) | `br` |
+| `TIMEZONE` | Fuso usado para saber qual é o dia de hoje (padrão `America/Sao_Paulo`) | `America/Manaus` |
 
 Com banco, as alterações são gravadas no máximo a cada 4 segundos (`SAVE_EVERY_MS`). Sem banco e sem disco persistente, os dados são apagados a cada atualização do aplicativo.
 
 ## Clientes e planilha
-Na aba **Clientes**, escolha o arquivo. O sistema reconhece sozinho as colunas Código, Cliente, Endereço, Bairro e CEP (e Cidade e UF, se existirem), ignora colunas vazias e mostra como cada cliente vai ficar antes de importar. Só essas informações entram no sistema.
+Na aba **Clientes**, escolha o arquivo. O sistema reconhece sozinho as colunas Código, Cliente, Endereço, Bairro e CEP (e Cidade, UF, Telefone e Observação, se existirem), ignora colunas vazias e mostra como cada cliente vai ficar antes de importar. Só essas informações entram no sistema.
 
 O que ele limpa:
 - número de cadastro na frente do nome ("30.201.654 FULANO" vira "FULANO") e CPF/CNPJ no fim do nome;
@@ -80,7 +85,7 @@ Como o endereço é localizado: com CEP completo, o sistema descobre cidade e es
 
 Clientes que não forem encontrados aparecem numa lista na aba Clientes. Corrija o endereço ou clique em "Marcar no mapa". Fica salvo no cadastro.
 
-Reimportar a planilha atualiza os clientes pelo código, sem duplicar e sem repetir a busca de quem não mudou. Marque "Já incluir todos nas entregas de hoje" só se quiser mandar a lista inteira para a rota.
+Reimportar a planilha atualiza os clientes pelo código, sem duplicar e sem repetir a busca de quem não mudou. Marque "Já incluir todos nas entregas do dia em operação" só se quiser mandar a lista inteira para a rota.
 
 Para montar a rota do dia, na aba **Entregas** digite o código ou o nome no campo Cliente: as sugestões aparecem, setas e Enter escolhem, e o endereço e a rota até o depósito aparecem na hora.
 
@@ -91,6 +96,39 @@ Para montar a rota do dia, na aba **Entregas** digite o código ou o nome no cam
 - A busca consulta o OpenStreetMap e o Photon (tolerante a pequenos erros de digitação). Entre cidades de mesmo nome, a mais perto do depósito vem primeiro.
 - Resultado marcado **"confira a cidade"**: nada foi achado na cidade digitada; pode ser uma rua de mesmo nome em outro lugar.
 - Rua que não existe no mapa gratuito: use **"Não achou? Marcar o ponto no mapa"** e clique no local.
+
+## Planejamento por dia
+Cada entrega tem a **data em que deve ser feita**. No alto do mapa fica o **Dia em operação** (◀ ▶ e "Hoje"): o mapa, a lista, os indicadores e o **"Otimizar rotas"** consideram só as entregas desse dia. As rotas de cada dia ficam guardadas separadas, então dá para montar as rotas de amanhã sem mexer nas de hoje.
+
+- **Nova entrega:** o campo **Dia da entrega** já vem com o dia em operação; escolha outro dia se quiser.
+- **Aba Semana:** mostra as entregas de segunda a domingo, com o total planejado, entregue, não entregue e pendente de cada dia. Mude o dia de uma entrega pela data ao lado dela, ou marque várias e use **Mover**. Só entregas ainda não concluídas mudam de dia; ao mudar, saem da rota do dia antigo. "Abrir este dia no mapa" leva ao dia para roteirizar.
+- **Fechar o dia** (aba Entregas):
+  - **Enviar não entregues para o dia seguinte:** as entregas pendentes ficam registradas neste dia como "não entregue (Reagendada)", e uma cópia de cada entrega não feita vai para o dia seguinte, no mesmo veículo. De um dia que já passou, vai para hoje.
+  - **Excluir pendentes do dia:** apaga só o que ainda está pendente.
+- **Entregas concluídas não mudam:** entregues e não entregues fazem parte do histórico do Planejado x Realizado; o sistema não deixa mudar o dia, o veículo ou o endereço delas.
+- Se ficarem entregas abertas em dias que já passaram, aparece um aviso no alto do mapa com o link para o dia.
+
+Entregas criadas antes desta versão entraram no dia em que o sistema foi atualizado (as já entregues, no dia da entrega).
+
+## Entregas do dia (link do motorista)
+O link pessoal abre a página **Entregas do dia**, feita para o celular:
+- **Dia:** mostra hoje; com ◀ ▶ o motorista confere os dias seguintes (e pode montar a rota deles) ou os anteriores.
+- **Resumo:** quantas entregas foram entregues, não entregues e estão pendentes.
+- **Próxima entrega:** cliente, endereço, telefone (toque para ligar), observações, Waze e Google Maps.
+- **Situação de cada entrega:** "Iniciar esta entrega" (em andamento), **Entreguei** ou **Não entreguei**. "Não entreguei" pede o motivo (cliente ausente, estabelecimento fechado, endereço não encontrado, recusado, sem tempo, problema com o veículo ou outro, este com observação obrigatória). "Desfazer registro" corrige um toque errado. Os registros só ficam liberados a partir do dia da entrega.
+- **Sequência de entregas:** a ordem da rota; toque numa entrega para ver os detalhes.
+- **Enviar não entregues para amanhã:** faz o mesmo que o botão do painel, só para o veículo dele.
+
+## Planejado x Realizado
+Aba **Resultados**: escolha o período (dia em operação, semana ou últimos 30 dias, ou as datas que quiser, até 3 meses). Mostra:
+- Planejadas, entregues, não entregues, pendentes e o **% realizado** (entregues ÷ planejadas);
+- Gráfico por dia: verde = entregues, cinza = pendentes, listrado = não entregues. Cada barra tem o tamanho do total planejado no dia. Os números estão à direita e também em "Ver em tabela";
+- Tabela por veículo e lista dos motivos de não entrega.
+
+"Planejado" é tudo que estava marcado para o dia. Uma entrega mudada de dia antes de ser feita conta só no dia novo. Uma entrega enviada para o dia seguinte conta como "não entregue (Reagendada)" no dia original e como planejada no dia seguinte.
+
+## Mapa de clientes
+Aba **Mapa de clientes**: o mapa passa a mostrar todos os clientes cadastrados que têm localização, usando o mesmo endereço e a mesma posição do cadastro. Filtre por estado, cidade e bairro, busque por código, nome ou endereço, ou veja só os que estão nas entregas do dia em operação (pontos maiores, em azul). Clique no ponto para ver nome, endereço, telefone e observação, e use "Incluir nas entregas" para colocar o cliente no dia em operação. Clientes ainda não localizados não aparecem; corrija-os na aba Clientes.
 
 ## Rota montada pelo motorista
 No link pessoal, o motorista pode:
@@ -111,3 +149,5 @@ A busca gratuita (OpenStreetMap) erra ou não conhece algumas ruas e números do
 - A ordem das paradas é calculada com distância estimada em linha reta; as distâncias e horários exibidos nas rotas vêm do cálculo pelas ruas.
 - Senha única para o painel. Cada motorista acessa só pelo link pessoal; trate o link como senha.
 - Todos os dados ficam num único registro (arquivo ou banco). Serve bem para uma empresa; para várias empresas ou muito volume, o próximo passo seria separar em tabelas.
+- O histórico de entregas não é apagado automaticamente, então o registro cresce com o tempo. Com cerca de 100 entregas por dia isso dá alguns megabytes por ano, sem problema. Para anos de histórico com volume alto, o próximo passo seria guardar as entregas numa tabela própria. O traçado das rotas fica guardado só por 2 dias.
+- O painel recebe em tempo real as entregas dos últimos 14 dias em diante; semanas mais antigas são buscadas ao abrir a semana na aba Semana, e o Planejado x Realizado consulta qualquer período.

@@ -34,6 +34,8 @@ const SPEED_KMH = 30;
 const DETOUR = 1.3;
 const PRIO_PEN = 1.5;
 const PRIO_BONUS = 5;
+const TIMEZONE = process.env.TIMEZONE || 'America/Sao_Paulo';
+const STATE_DAYS = 14; // o painel recebe em tempo real as entregas dos últimos 14 dias em diante (e todas as abertas)
 const UA = 'PainelDeRotas/1.0' + (CONTACT_EMAIL ? ' (' + CONTACT_EMAIL + ')' : '');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -53,6 +55,7 @@ async function reloadFromStore() {
   console.error('Outra cópia do app gravou no banco. Recarregando os dados do banco em vez de sobrescrever.');
   const fresh = await store.reload();
   db = { ...emptyDb(), ...(fresh || {}) };
+  migrate();
   clientQ.length = 0;
   resumePending();
   broadcast('state', publicState()); broadcast('routes', { at: Date.now() });
@@ -91,8 +94,10 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, async () => {
 const clients = new Set();
 let bcastTimer = null;
 function publicState() {
+  const t = today(), from = addDays(t, -STATE_DAYS);
   return {
-    vehicles: db.vehicles, deliveries: db.deliveries, depot: db.depot, settings: db.settings, summary: db.summary,
+    today: t, stateFrom: from, failReasons: FAIL_REASONS,
+    vehicles: db.vehicles, deliveries: db.deliveries.filter(d => d.date >= from || isOpen(d)), depot: db.depot, settings: db.settings, summary: db.summary,
     geoPending: db.deliveries.filter(d => d.geoStatus === 'pendente' && !d.clientId).length + db.clients.filter(c => c.geoStatus === 'pendente').length,
     clientCount: db.clients.length, clientFailed: db.clients.filter(c => c.geoStatus === 'falhou').length,
     storageWarning: store.temporary ? 'Os dados estão num arquivo temporário e serão APAGADOS quando o servidor reiniciar. Configure a variável DATABASE_URL (veja o README).' : saveProblem
@@ -120,6 +125,24 @@ const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '
 const uid = () => crypto.randomBytes(6).toString('hex');
 const cleanSuffix = x => x.replace(/\s+[-–]\s+/g, ', ');
 const withSuffix = q => (db.settings.suffix ? q + ', ' + cleanSuffix(db.settings.suffix) : q);
+
+/* ---------------- dia planejado e situação da entrega ---------------- */
+/* Cada entrega tem a data real em que deve ser feita (AAAA-MM-DD, no fuso da empresa).
+   Situação: pendente → em_andamento → entregue | nao_entregue (com motivo). */
+let dayFmt;
+try { dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }); }
+catch (e) { console.error('Fuso horário inválido em TIMEZONE: ' + TIMEZONE); dayFmt = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }); }
+const dayOf = t => dayFmt.format(new Date(t));
+const today = () => dayOf(Date.now());
+const validDay = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + 'T00:00:00Z')) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s;
+const addDays = (s, n) => { const d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const dayParam = v => (validDay(v) ? v : today());
+const fmtDay = s => s.slice(8, 10) + '/' + s.slice(5, 7);
+const isOpen = d => d.status === 'pendente' || d.status === 'em_andamento';
+const STATUSES = ['pendente', 'em_andamento', 'entregue', 'nao_entregue'];
+const FAIL_REASONS = ['Cliente ausente', 'Estabelecimento fechado', 'Endereço não encontrado', 'Recusado pelo cliente', 'Sem tempo / fora do horário', 'Problema com o veículo', 'Outro'];
+const RESCHEDULED = 'Reagendada';
+const routeKey = (vid, day) => vid + '@' + day;
 
 function json(res, code, body) {
   const s = JSON.stringify(body);
@@ -348,16 +371,16 @@ async function runGeo(id, force) {
     console.error('Busca de endereço da entrega falhou: ' + e.message);
     Object.assign(d, { geoStatus: 'falhou', geoError: 'Serviço de busca indisponível. Tente de novo.' });
   }
-  if (d.vehicleId && d.status === 'pendente') scheduleRoute(d.vehicleId);
+  if (d.vehicleId && isOpen(d)) scheduleRoute(d.vehicleId, d.date);
   changed();
 }
 
 function applyClientGeo(c) {
   for (const d of db.deliveries) {
-    if (d.clientId !== c.id || d.status !== 'pendente' || d.geoStatus === 'ok') continue;
+    if (d.clientId !== c.id || !isOpen(d) || d.geoStatus === 'ok') continue;
     if (c.geoStatus === 'ok') Object.assign(d, { lat: c.lat, lng: c.lng, label: c.label, approx: c.approx, geoStatus: 'ok', geoError: '' });
     else if (c.geoStatus === 'falhou') Object.assign(d, { geoStatus: 'falhou', geoError: c.geoError });
-    if (d.vehicleId && d.geoStatus === 'ok') scheduleRoute(d.vehicleId);
+    if (d.vehicleId && d.geoStatus === 'ok') scheduleRoute(d.vehicleId, d.date);
   }
 }
 /* ----- localização de clientes: CEP, Google (opcional) e OpenStreetMap ----- */
@@ -498,14 +521,16 @@ function clientFields(row) {
   return {
     code: str(row.code, 40), name: Clean.cleanName(str(row.client, 160)) || 'Sem nome', street: sp.street, number: sp.number,
     bairro: Clean.titleCase(str(row.bairro, 80) || sp.tail).slice(0, 80), cep: Clean.cleanCep(row.cep), city: Clean.titleCase(str(row.city, 80)),
-    uf: Clean.UF_NAMES[uf] ? uf : '', notes: str(row.notes, 300), raw: rawStreet
+    uf: Clean.UF_NAMES[uf] ? uf : '', notes: str(row.notes, 300), phone: str(row.phone, 60).replace(/[^\d()+\-\s/,;]/g, '').replace(/\s+/g, ' ').trim(), raw: rawStreet
   };
 }
 const clientSig = f => [f.street, f.number, f.bairro, f.cep, f.city, f.uf].join('|');
 const clientUsable = f => !!f.street || f.cep.length === 8;
-function addClientDelivery(c, now) {
-  if (db.deliveries.some(d => d.clientId === c.id && d.status === 'pendente')) return null;
-  const d = newDelivery({ client: c.name, address: c.address, notes: c.notes }, now + db.deliveries.length);
+/* Entrega aberta do cliente num dia (um cliente não entra duas vezes no mesmo dia). */
+const openForClient = (clientId, day) => db.deliveries.find(d => d.clientId === clientId && d.date === day && isOpen(d));
+function addClientDelivery(c, now, day) {
+  if (openForClient(c.id, day)) return null;
+  const d = newDelivery({ client: c.name, address: c.address, notes: c.notes, date: day }, now + db.deliveries.length);
   Object.assign(d, { clientId: c.id, code: c.code || '' });
   if (c.geoStatus === 'ok') Object.assign(d, { lat: c.lat, lng: c.lng, label: c.label, approx: c.approx, geoStatus: 'ok', geoError: '' });
   else if (c.geoStatus === 'falhou') Object.assign(d, { geoStatus: 'falhou', geoError: c.geoError });
@@ -592,92 +617,101 @@ function baselineKm(depot, vehs, stops) {
   return groups.reduce((t, g) => t + (g.length ? pathKm(depot, g, depot) : 0), 0);
 }
 let optimizing = false;
-async function optimize() {
+/* Roteiriza as entregas de um dia. Entregas em andamento ficam com o veículo que já está nelas. */
+async function optimize(day) {
   if (!db.depot) throw new HttpError(400, 'Defina o endereço do depósito na aba Frota.');
-  /* Veículos cuja rota foi montada pelo próprio motorista ficam de fora: a ordem dele é respeitada. */
-  const own = driverOwned();
+  /* Veículos cuja rota do dia foi montada pelo próprio motorista ficam de fora: a ordem dele é respeitada. */
+  const own = driverOwned(day);
   const vs = db.vehicles.filter(v => v.active && !own.has(v.id));
-  const ps = db.deliveries.filter(d => d.status === 'pendente' && d.geoStatus === 'ok' && !(d.vehicleId && own.has(d.vehicleId)));
+  const movable = d => d.date === day && d.status === 'pendente' && !(d.vehicleId && own.has(d.vehicleId));
+  const ps = db.deliveries.filter(d => movable(d) && d.geoStatus === 'ok');
   if (!vs.length) throw new HttpError(400, own.size ? 'Todos os veículos ativos estão com a rota montada pelo motorista.' : 'Cadastre e ative ao menos um veículo.');
-  if (!ps.length) throw new HttpError(400, 'Não há entregas pendentes com endereço localizado.');
+  if (!ps.length) throw new HttpError(400, 'Não há entregas pendentes com endereço localizado em ' + fmtDay(day) + '.');
   if (optimizing) throw new HttpError(409, 'Já existe uma otimização em andamento.');
   optimizing = true;
   try {
     const depot = db.depot, best = plan(depot, vs, ps), base = baselineKm(depot, vs, ps);
-    for (const d of db.deliveries) if (d.status === 'pendente' && !(d.vehicleId && own.has(d.vehicleId))) { d.vehicleId = null; d.order = 0; d.etaMin = null; d.legKm = null; d.byDriver = false; }
-    for (const id of Object.keys(db.routes)) if (!own.has(id)) delete db.routes[id];
+    for (const d of db.deliveries) if (movable(d)) { d.vehicleId = null; d.order = 0; d.etaMin = null; d.legKm = null; d.byDriver = false; }
+    for (const d of db.deliveries) if (d.date === day && d.status === 'em_andamento' && vs.some(v => v.id === d.vehicleId)) d.order = 0; // fica em primeiro
+    for (const k of Object.keys(db.routes)) { const [vid, kd] = k.split('@'); if (kd === day && !own.has(vid)) delete db.routes[k]; }
     let roadKm = 0, roadFailed = 0;
     for (let i = 0; i < vs.length; i++) {
       const v = vs[i], order = best.orders[i];
       order.forEach((d, j) => { d.vehicleId = v.id; d.order = j + 1; });
+      renumber(v.id, day);
+      /* Com uma entrega em andamento, a rota é traçada a partir dela, na ordem nova. */
+      if (db.deliveries.some(d => d.vehicleId === v.id && d.date === day && d.status === 'em_andamento')) { scheduleRoute(v.id, day); continue; }
       if (!order.length) continue;
       const start = best.starts[i];
       try {
         const rt = await osrmRoute([start, ...order, depot]);
         let cum = 0;
         order.forEach((d, j) => { cum += rt.legs[j].durationS / 60; d.etaMin = Math.round(cum); d.legKm = rt.legs[j].distanceM / 1000; cum += SERVICE_MIN; });
-        db.routes[v.id] = { geometry: rt.geometry, distanceM: rt.distanceM, durationS: rt.durationS + order.length * SERVICE_MIN * 60 };
+        db.routes[routeKey(v.id, day)] = { geometry: rt.geometry, distanceM: rt.distanceM, durationS: rt.durationS + order.length * SERVICE_MIN * 60 };
         roadKm += rt.distanceM / 1000;
       } catch (e) {
         roadFailed++;
         let cum = 0, cur = start;
         order.forEach(d => { const km = dist(cur, d); cum += km / SPEED_KMH * 60; d.etaMin = Math.round(cum); d.legKm = km; cum += SERVICE_MIN; cur = d; });
-        db.routes[v.id] = { geometry: [[start.lat, start.lng], ...order.map(d => [d.lat, d.lng]), [depot.lat, depot.lng]], distanceM: pathKm(start, order, depot) * 1000, durationS: cum * 60, straight: true };
+        db.routes[routeKey(v.id, day)] = { geometry: [[start.lat, start.lng], ...order.map(d => [d.lat, d.lng]), [depot.lat, depot.lng]], distanceM: pathKm(start, order, depot) * 1000, durationS: cum * 60, straight: true };
       }
     }
-    db.summary = { baselineKm: base, optimizedKm: best.km, roadKm: roadFailed ? null : roadKm, roadFailed, stops: ps.length, vehicles: vs.length, at: Date.now() };
+    db.summary = { date: day, baselineKm: base, optimizedKm: best.km, roadKm: roadFailed ? null : roadKm, roadFailed, stops: ps.length, vehicles: vs.length, at: Date.now() };
     changed();
-    broadcast('routes', { at: Date.now() });
+    broadcast('routes', { at: Date.now(), date: day });
     return db.summary;
   } finally { optimizing = false; }
 }
 
 /* ---------------- rota montada pelo motorista ---------------- */
-/* Veículos com paradas pendentes lançadas ou reordenadas pelo motorista: a otimização automática não mexe neles. */
-function driverOwned() {
+/* Veículos com paradas abertas do dia lançadas ou reordenadas pelo motorista: a otimização automática não mexe neles. */
+function driverOwned(day) {
   const s = new Set();
-  for (const d of db.deliveries) if (d.byDriver && d.status === 'pendente' && d.vehicleId) s.add(d.vehicleId);
+  for (const d of db.deliveries) if (d.byDriver && d.date === day && isOpen(d) && d.vehicleId) s.add(d.vehicleId);
   return s;
 }
-/* Numera as paradas do veículo: entregues primeiro (na ordem em que estavam), depois as pendentes. */
-function renumber(vid) {
-  db.deliveries.filter(d => d.vehicleId === vid)
-    .sort((a, b) => (a.status === b.status ? 0 : a.status === 'entregue' ? -1 : 1) || a.order - b.order)
+/* Numera as paradas do veículo no dia: concluídas primeiro (na ordem em que estavam), depois as abertas. */
+function renumber(vid, day) {
+  db.deliveries.filter(d => d.vehicleId === vid && d.date === day)
+    .sort((a, b) => (isOpen(a) === isOpen(b) ? 0 : isOpen(a) ? 1 : -1) || a.order - b.order)
     .forEach((d, i) => { d.order = i + 1; });
 }
-/* O painel inclui (ou move) uma entrega na rota de um veículo, no fim das paradas pendentes.
+/* O painel inclui (ou move) uma entrega na rota de um veículo, no fim das paradas abertas do dia da entrega.
    Se a rota foi montada pelo motorista, a parada passa a fazer parte dela. */
 function assignToVehicle(d, vid) {
   const old = d.vehicleId && db.vehicles.some(v => v.id === d.vehicleId) ? d.vehicleId : null;
   if (!vid) {
     Object.assign(d, { vehicleId: null, order: 0, etaMin: null, legKm: null, byDriver: false });
-    if (old) { renumber(old); scheduleRoute(old); }
+    if (old) { renumber(old, d.date); scheduleRoute(old, d.date); }
     return;
   }
   if (!db.vehicles.some(v => v.id === vid)) throw new HttpError(400, 'Veículo não encontrado.');
   if (old === vid) return;
-  if (d.status !== 'pendente') throw new HttpError(400, 'Esta entrega já foi feita.');
-  const last = db.deliveries.filter(x => x.vehicleId === vid && x !== d).reduce((t, x) => Math.max(t, x.order || 0), 0);
-  const own = driverOwned().has(vid);
+  if (!isOpen(d)) throw new HttpError(400, 'Esta entrega já foi concluída.');
+  const last = db.deliveries.filter(x => x.vehicleId === vid && x.date === d.date && x !== d).reduce((t, x) => Math.max(t, x.order || 0), 0);
+  const own = driverOwned(d.date).has(vid);
   Object.assign(d, { vehicleId: vid, order: last + 1, etaMin: null, legKm: null, byDriver: own });
-  renumber(vid); scheduleRoute(vid);
-  if (old) { renumber(old); scheduleRoute(old); }
+  renumber(vid, d.date); scheduleRoute(vid, d.date);
+  if (old) { renumber(old, d.date); scheduleRoute(old, d.date); }
 }
 const routeTimers = new Map(), routeBusy = new Set();
-function scheduleRoute(vid) {
-  clearTimeout(routeTimers.get(vid));
-  routeTimers.set(vid, setTimeout(() => { routeTimers.delete(vid); routeVehicle(vid).catch(e => console.error('Rota do motorista: ' + e.message)); }, 300));
+function scheduleRoute(vid, day) {
+  const k = routeKey(vid, day);
+  clearTimeout(routeTimers.get(k));
+  routeTimers.set(k, setTimeout(() => { routeTimers.delete(k); routeVehicle(vid, day).catch(e => console.error('Rota do veículo: ' + e.message)); }, 300));
 }
-/* Traça pelas ruas a rota do veículo na ordem atual das paradas pendentes. */
-async function routeVehicle(vid) {
-  if (routeBusy.has(vid)) { scheduleRoute(vid); return; }
+/* Traça pelas ruas a rota do veículo no dia, na ordem atual das paradas abertas. */
+async function routeVehicle(vid, day) {
+  const k = routeKey(vid, day);
+  if (routeBusy.has(k)) { scheduleRoute(vid, day); return; }
   const v = db.vehicles.find(x => x.id === vid);
   if (!v) return;
-  routeBusy.add(vid);
+  routeBusy.add(k);
   try {
-    const order = db.deliveries.filter(d => d.vehicleId === vid && d.status === 'pendente' && d.geoStatus === 'ok').sort((a, b) => a.order - b.order);
-    if (!order.length) { delete db.routes[vid]; changed(); broadcast('routes', { at: Date.now() }); return; }
-    const recent = v.updatedAt && Date.now() - v.updatedAt < 30 * 60000 && validLat(num(v.lat)) && validLng(num(v.lng));
+    const order = db.deliveries.filter(d => d.vehicleId === vid && d.date === day && isOpen(d) && d.geoStatus === 'ok').sort((a, b) => a.order - b.order);
+    if (!order.length) { delete db.routes[k]; changed(); broadcast('routes', { at: Date.now(), date: day }); return; }
+    /* O GPS só vale como ponto de partida na rota de hoje. */
+    const recent = day === today() && v.updatedAt && Date.now() - v.updatedAt < 30 * 60000 && validLat(num(v.lat)) && validLng(num(v.lng));
     const start = recent ? { lat: v.lat, lng: v.lng } : (db.depot || order[0]);
     const end = db.depot || order[order.length - 1];
     const pts = [start, ...order, end];
@@ -685,14 +719,94 @@ async function routeVehicle(vid) {
       const rt = await osrmRoute(pts);
       let cum = 0;
       order.forEach((d, j) => { cum += rt.legs[j].durationS / 60; d.etaMin = Math.round(cum); d.legKm = rt.legs[j].distanceM / 1000; cum += SERVICE_MIN; });
-      db.routes[vid] = { geometry: rt.geometry, distanceM: rt.distanceM, durationS: rt.durationS + order.length * SERVICE_MIN * 60, byDriver: true };
+      db.routes[k] = { geometry: rt.geometry, distanceM: rt.distanceM, durationS: rt.durationS + order.length * SERVICE_MIN * 60, byDriver: true };
     } catch (e) {
       let cum = 0, cur = start;
       order.forEach(d => { const km = dist(cur, d); cum += km / SPEED_KMH * 60; d.etaMin = Math.round(cum); d.legKm = km; cum += SERVICE_MIN; cur = d; });
-      db.routes[vid] = { geometry: pts.map(x => [x.lat, x.lng]), distanceM: pathKm(start, order, end) * 1000, durationS: cum * 60, straight: true, byDriver: true };
+      db.routes[k] = { geometry: pts.map(x => [x.lat, x.lng]), distanceM: pathKm(start, order, end) * 1000, durationS: cum * 60, straight: true, byDriver: true };
     }
-    changed(); broadcast('routes', { at: Date.now() });
-  } finally { routeBusy.delete(vid); }
+    changed(); broadcast('routes', { at: Date.now(), date: day });
+  } finally { routeBusy.delete(k); }
+}
+
+/* ---------------- fechamento do dia: enviar o que não foi entregue para o dia seguinte ---------------- */
+/* A entrega do dia fica no histórico como "não entregue" (motivo "Reagendada" se ainda estava aberta)
+   e uma cópia pendente é criada no dia seguinte, no mesmo veículo. vid limita a um veículo (link do motorista). */
+const COPY_FIELDS = ['client', 'address', 'notes', 'priority', 'clientId', 'code', 'lat', 'lng', 'label', 'approx', 'geoStatus', 'geoError', 'addedByDriver', 'byDriver'];
+function carryOver(day, vid) {
+  /* Dia seguinte; para um dia já passado, vai para hoje (não adianta reagendar para o passado). */
+  const t = today(), next = addDays(day, 1) < t ? t : addDays(day, 1), now = Date.now(), vehs = new Set();
+  const list = db.deliveries.filter(d => d.date === day && (!vid || d.vehicleId === vid) && (isOpen(d) || d.status === 'nao_entregue') && !d.rescheduledTo)
+    .sort((a, b) => a.order - b.order);
+  let created = 0;
+  for (const d of list) {
+    if (isOpen(d)) Object.assign(d, { status: 'nao_entregue', failReason: RESCHEDULED, failNote: '', failedAt: now, etaMin: null, legKm: null });
+    let copy = d.clientId ? openForClient(d.clientId, next) : null;
+    if (!copy) {
+      copy = { id: uid(), status: 'pendente', date: next, deliveredAt: null, createdAt: now, rescheduledFrom: d.id, etaMin: null, legKm: null, order: 0, vehicleId: null };
+      for (const f of COPY_FIELDS) if (d[f] !== undefined) copy[f] = d[f];
+      if (d.vehicleId && db.vehicles.some(v => v.id === d.vehicleId)) {
+        const last = db.deliveries.filter(x => x.vehicleId === d.vehicleId && x.date === next).reduce((t, x) => Math.max(t, x.order || 0), 0);
+        Object.assign(copy, { vehicleId: d.vehicleId, order: last + 1 });
+        vehs.add(d.vehicleId);
+      } else copy.byDriver = false;
+      db.deliveries.push(copy); created++;
+      if (copy.geoStatus === 'pendente' && !copy.clientId) runGeo(copy.id);
+    }
+    d.rescheduledTo = copy.id;
+    if (d.vehicleId) vehs.add(d.vehicleId);
+  }
+  for (const v of vehs) { renumber(v, day); renumber(v, next); scheduleRoute(v, day); scheduleRoute(v, next); }
+  refreshVehicleStatus();
+  changed();
+  return { sent: list.length, created, next };
+}
+/* "Em rota" se o veículo tem entregas abertas hoje. */
+function refreshVehicleStatus() {
+  const t = today();
+  for (const v of db.vehicles) v.status = db.deliveries.some(d => d.vehicleId === v.id && d.date === t && isOpen(d)) ? 'em_rota' : 'livre';
+}
+
+/* ---------------- planejado x realizado ---------------- */
+function report(from, to) {
+  const blank = () => ({ planned: 0, delivered: 0, failed: 0, open: 0 });
+  const days = new Map(), vehs = new Map(), reasons = new Map(), total = blank();
+  for (const d of db.deliveries) {
+    if (d.date < from || d.date > to) continue;
+    const k = d.status === 'entregue' ? 'delivered' : d.status === 'nao_entregue' ? 'failed' : 'open';
+    for (const [m, key] of [[days, d.date], [vehs, d.vehicleId || '']]) { if (!m.has(key)) m.set(key, blank()); const r = m.get(key); r.planned++; r[k]++; }
+    total.planned++; total[k]++;
+    if (k === 'failed') { const r = d.failReason || 'Sem motivo'; reasons.set(r, (reasons.get(r) || 0) + 1); }
+  }
+  const out = [];
+  for (let x = from; x <= to; x = addDays(x, 1)) out.push({ date: x, ...(days.get(x) || blank()) });
+  const vname = id => { const v = db.vehicles.find(x => x.id === id); return v ? v.name + (v.driver ? ' · ' + v.driver : '') : (id ? 'Veículo removido' : 'Sem veículo'); };
+  return {
+    from, to, today: today(), total, days: out,
+    vehicles: [...vehs].map(([id, r]) => ({ id, name: vname(id), ...r })).sort((a, b) => b.planned - a.planned),
+    reasons: [...reasons].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count)
+  };
+}
+/* Situação registrada pelo motorista. */
+function setStatus(d, st, reason, note) {
+  const t = today();
+  if (!STATUSES.includes(st)) throw new HttpError(400, 'Situação inválida.');
+  if (d.date > t) throw new HttpError(400, 'Esta entrega está planejada para ' + fmtDay(d.date) + '.');
+  if (d.rescheduledTo) throw new HttpError(400, 'Esta entrega já foi enviada para outro dia.');
+  const now = Date.now();
+  if (st === 'nao_entregue') {
+    if (!FAIL_REASONS.includes(reason)) throw new HttpError(400, 'Escolha o motivo da entrega não realizada.');
+    if (reason === 'Outro' && !note) throw new HttpError(400, 'Descreva o motivo.');
+  }
+  if (st === 'em_andamento') {
+    if (!isOpen(d)) throw new HttpError(400, 'Esta entrega já foi concluída. Desfaça antes de iniciar de novo.');
+    for (const x of db.deliveries) if (x !== d && x.vehicleId === d.vehicleId && x.date === d.date && x.status === 'em_andamento') x.status = 'pendente';
+    Object.assign(d, { status: st, startedAt: now });
+  } else if (st === 'entregue') {
+    Object.assign(d, { status: st, deliveredAt: d.status === 'entregue' ? d.deliveredAt : now, doneNote: note, failReason: '', failNote: '', failedAt: null, etaMin: null });
+  } else if (st === 'nao_entregue') {
+    Object.assign(d, { status: st, failReason: reason, failNote: note, failedAt: now, deliveredAt: null, doneNote: '', etaMin: null });
+  } else Object.assign(d, { status: 'pendente', deliveredAt: null, failedAt: null, failReason: '', failNote: '', doneNote: '', startedAt: null });
 }
 function searchClients(qRaw, limit = 8) {
   const q = norm(qRaw);
@@ -725,7 +839,8 @@ function newDelivery(row, now) {
   const d = {
     id: uid(), client: str(row.client, 120) || 'Sem nome', address, notes: str(row.notes, 300),
     priority: row.priority === 'alta' ? 'alta' : 'normal', clientId: '', code: '', lat: null, lng: null, label: '', approx: false,
-    geoStatus: 'pendente', geoError: '', vehicleId: null, order: 0, etaMin: null, legKm: null, status: 'pendente', deliveredAt: null, createdAt: now
+    geoStatus: 'pendente', geoError: '', vehicleId: null, order: 0, etaMin: null, legKm: null, status: 'pendente', deliveredAt: null, createdAt: now,
+    date: validDay(row.date) ? row.date : today()
   };
   const lat = num(row.lat), lng = num(row.lng);
   if (validLat(lat) && validLng(lng)) { d.lat = lat; d.lng = lng; d.geoStatus = 'ok'; d.label = str(row.label, 300); }
@@ -747,7 +862,34 @@ async function adminApi(req, res, url, p) {
     return;
   }
   if (p === '/api/state' && m === 'GET') return json(res, 200, publicState());
-  if (p === '/api/routes' && m === 'GET') return json(res, 200, db.routes);
+  if (p === '/api/routes' && m === 'GET') {
+    /* Rotas de um dia, por veículo. */
+    const day = dayParam(url.searchParams.get('date')), out = {};
+    for (const [k, r] of Object.entries(db.routes)) { const [vid, kd] = k.split('@'); if (kd === day) out[vid] = r; }
+    return json(res, 200, out);
+  }
+  if (p === '/api/deliveries' && m === 'GET') {
+    /* Entregas de um período (planejamento de semanas antigas, fora do que o painel recebe em tempo real). */
+    const from = url.searchParams.get('from'), to = url.searchParams.get('to');
+    if (!validDay(from) || !validDay(to) || to < from || addDays(from, 62) < to) throw new HttpError(400, 'Período inválido.');
+    return json(res, 200, { deliveries: db.deliveries.filter(d => d.date >= from && d.date <= to) });
+  }
+  if (p === '/api/report' && m === 'GET') {
+    const from = url.searchParams.get('from'), to = url.searchParams.get('to');
+    if (!validDay(from) || !validDay(to) || to < from) throw new HttpError(400, 'Período inválido.');
+    if (addDays(from, 92) < to) throw new HttpError(400, 'Escolha um período de até 3 meses.');
+    return json(res, 200, report(from, to));
+  }
+  if (p === '/api/clients/map' && m === 'GET') {
+    /* Clientes cadastrados com posição no mapa (e quantos ainda não têm). */
+    const day = dayParam(url.searchParams.get('date'));
+    const inDay = new Set(db.deliveries.filter(d => d.date === day && d.clientId).map(d => d.clientId));
+    const located = db.clients.filter(c => c.geoStatus === 'ok' && validLat(num(c.lat)) && validLng(num(c.lng)));
+    return json(res, 200, {
+      total: db.clients.length, unlocated: db.clients.length - located.length,
+      clients: located.map(c => ({ id: c.id, code: c.code, name: c.name, address: c.address, bairro: c.bairro, city: c.city, uf: c.uf, cep: c.cep, phone: c.phone || '', notes: c.notes, lat: c.lat, lng: c.lng, approx: !!c.approx, geoSource: c.geoSource || '', inDay: inDay.has(c.id) }))
+    });
+  }
 
   if (p === '/api/geocode' && m === 'GET') {
     const q = str(url.searchParams.get('q') || '', 200);
@@ -788,8 +930,9 @@ async function adminApi(req, res, url, p) {
     if (m === 'PATCH') { vehicleView(await readBody(req), v); changed(); return json(res, 200, v); }
     if (m === 'DELETE') {
       db.vehicles = db.vehicles.filter(x => x.id !== v.id);
-      for (const d of db.deliveries) if (d.vehicleId === v.id && d.status === 'pendente') { d.vehicleId = null; d.order = 0; d.etaMin = null; d.legKm = null; }
-      delete db.routes[v.id]; changed(); broadcast('routes', { at: Date.now() });
+      for (const d of db.deliveries) if (d.vehicleId === v.id && isOpen(d)) { d.vehicleId = null; d.order = 0; d.etaMin = null; d.legKm = null; d.byDriver = false; }
+      for (const k of Object.keys(db.routes)) if (k.startsWith(v.id + '@')) delete db.routes[k];
+      changed(); broadcast('routes', { at: Date.now() });
       return json(res, 200, { ok: true });
     }
   }
@@ -799,7 +942,7 @@ async function adminApi(req, res, url, p) {
     if (!d) throw new HttpError(400, 'Informe o endereço da entrega.');
     const c = db.clients.find(x => x.id === str(b.clientId, 40));
     if (c) {
-      if (db.deliveries.some(x => x.clientId === c.id && x.status === 'pendente')) throw new HttpError(409, c.name + ' já está nas entregas de hoje.');
+      if (openForClient(c.id, d.date)) throw new HttpError(409, c.name + ' já está nas entregas de ' + (d.date === today() ? 'hoje' : fmtDay(d.date)) + '.');
       d.clientId = c.id; d.code = c.code || '';
       if (d.geoStatus !== 'ok' && c.geoStatus === 'ok') Object.assign(d, { lat: c.lat, lng: c.lng, label: c.label, approx: c.approx, geoStatus: 'ok', geoError: '' });
     }
@@ -824,12 +967,24 @@ async function adminApi(req, res, url, p) {
     const d = db.deliveries.find(x => x.id === mm[1]);
     if (!d) throw new HttpError(404, 'Entrega não encontrada.');
     if (m === 'DELETE') {
+      if (d.rescheduledFrom) { const o = db.deliveries.find(x => x.id === d.rescheduledFrom); if (o && o.rescheduledTo === d.id) o.rescheduledTo = null; }
       db.deliveries = db.deliveries.filter(x => x.id !== d.id);
-      if (d.vehicleId && db.vehicles.some(v => v.id === d.vehicleId)) { renumber(d.vehicleId); scheduleRoute(d.vehicleId); }
+      if (d.vehicleId && db.vehicles.some(v => v.id === d.vehicleId)) { renumber(d.vehicleId, d.date); scheduleRoute(d.vehicleId, d.date); }
       changed(); return json(res, 200, { ok: true });
     }
     if (m === 'PATCH') {
       const b = await readBody(req);
+      /* Entrega concluída é histórico do realizado: só a observação pode mudar. */
+      if (!isOpen(d) && (b.address !== undefined || b.vehicleId !== undefined || b.date !== undefined || b.client !== undefined || b.priority !== undefined))
+        throw new HttpError(400, 'Esta entrega já foi concluída e faz parte do histórico. Não dá para mudar dia, veículo ou endereço.');
+      if (b.date !== undefined && b.date !== d.date) {
+        if (!validDay(b.date)) throw new HttpError(400, 'Data inválida.');
+        if (d.clientId && openForClient(d.clientId, b.date)) throw new HttpError(409, d.client + ' já está nas entregas de ' + fmtDay(b.date) + '.');
+        /* Muda de dia: sai da rota do dia antigo; se o veículo veio junto, entra no fim da rota dele no dia novo. */
+        assignToVehicle(d, '');
+        if (d.status === 'em_andamento') d.status = 'pendente';
+        d.date = b.date;
+      }
       if (b.client !== undefined) d.client = str(b.client, 120) || d.client;
       if (b.notes !== undefined) d.notes = str(b.notes, 300);
       if (b.priority !== undefined) d.priority = b.priority === 'alta' ? 'alta' : 'normal';
@@ -837,18 +992,35 @@ async function adminApi(req, res, url, p) {
       if (b.address !== undefined && str(b.address, 300)) {
         d.address = str(b.address, 300);
         /* Endereço novo: sai da rota, a menos que o painel tenha escolhido o veículo (ou a rota seja do motorista). */
-        const own = d.vehicleId && driverOwned().has(d.vehicleId);
+        const own = d.vehicleId && driverOwned(d.date).has(d.vehicleId);
         if (b.vehicleId === undefined && !own) assignToVehicle(d, '');
         if (validLat(lat) && validLng(lng)) { Object.assign(d, { lat, lng, label: str(b.label, 300), approx: false, geoStatus: 'ok', geoError: '' }); }
         else { Object.assign(d, { lat: null, lng: null, geoStatus: 'pendente', geoError: '' }); runGeo(d.id, true); }
-        if (d.vehicleId) scheduleRoute(d.vehicleId);
+        if (d.vehicleId) scheduleRoute(d.vehicleId, d.date);
       } else if (b.retry === true && d.geoStatus === 'falhou') { d.geoStatus = 'pendente'; runGeo(d.id, true); }
       if (b.vehicleId !== undefined) assignToVehicle(d, str(b.vehicleId, 40));
       changed(); return json(res, 200, d);
     }
   }
+  if (p === '/api/deliveries/move' && m === 'POST') {
+    /* Planejamento: muda várias entregas abertas de dia de uma vez (saem da rota do dia antigo). */
+    const b = await readBody(req, 200000);
+    if (!validDay(b.date)) throw new HttpError(400, 'Escolha a data.');
+    const ids = new Set((Array.isArray(b.ids) ? b.ids : []).map(x => str(x, 40)));
+    let moved = 0; const skipped = [];
+    for (const d of db.deliveries) {
+      if (!ids.has(d.id) || d.date === b.date) continue;
+      if (!isOpen(d)) { skipped.push(d.client + ' (já concluída)'); continue; }
+      if (d.clientId && openForClient(d.clientId, b.date)) { skipped.push(d.client + ' (já está no dia)'); continue; }
+      assignToVehicle(d, '');
+      if (d.status === 'em_andamento') d.status = 'pendente';
+      d.date = b.date; moved++;
+    }
+    changed(); return json(res, 200, { moved, skipped });
+  }
   if (p === '/api/clients/search' && m === 'GET') {
-    const inRoute = new Set(db.deliveries.filter(d => d.status === 'pendente' && d.clientId).map(d => d.clientId));
+    const day = dayParam(url.searchParams.get('date'));
+    const inRoute = new Set(db.deliveries.filter(d => d.date === day && isOpen(d) && d.clientId).map(d => d.clientId));
     return json(res, 200, { results: searchClients(str(url.searchParams.get('q') || '', 80)).map(c => ({ id: c.id, code: c.code, name: c.name, address: c.address, notes: c.notes, lat: c.lat, lng: c.lng, label: c.label, approx: c.approx, geoStatus: c.geoStatus, geoSource: c.geoSource || '', inRoute: inRoute.has(c.id) })) });
   }
   if (p === '/api/clients/import' && m === 'POST') {
@@ -864,7 +1036,7 @@ async function adminApi(req, res, url, p) {
       let c = (f.code && byCode.get(norm(f.code))) || byKey.get(norm(f.name) + '|' + f.sig);
       if (c) {
         const same = c.sig === f.sig;
-        Object.assign(c, { code: f.code || c.code, name: f.name, notes: f.notes });
+        Object.assign(c, { code: f.code || c.code, name: f.name, notes: f.notes, phone: f.phone || c.phone || '' });
         if (!same) Object.assign(c, f, { lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '' });
         updated++;
       } else {
@@ -875,7 +1047,8 @@ async function adminApi(req, res, url, p) {
       }
       touched.push(c);
     });
-    if (b.alsoDeliver === true) for (const c of touched) if (addClientDelivery(c, now)) delivered++;
+    const day = validDay(b.date) ? b.date : today();
+    if (b.alsoDeliver === true) for (const c of touched) if (addClientDelivery(c, now, day)) delivered++;
     changed();
     touched.filter(c => c.geoStatus === 'pendente').forEach(c => enqueueClientGeo(c.id));
     return json(res, 200, { created, updated, skipped, skippedNames, delivered, truncated: b.rows.length > 20000 });
@@ -892,7 +1065,7 @@ async function adminApi(req, res, url, p) {
       const b = await readBody(req, 5000), lat = num(b.lat), lng = num(b.lng);
       if (validLat(lat) && validLng(lng)) Object.assign(c, { lat, lng, label: 'Ponto marcado no mapa', approx: false, geoStatus: 'ok', geoError: '', geoSource: 'manual' });
       else if (b.street !== undefined || b.bairro !== undefined || b.cep !== undefined) {
-        const f = clientFields({ code: c.code, client: c.name, street: b.street !== undefined ? b.street : c.raw, bairro: b.bairro !== undefined ? b.bairro : c.bairro, cep: b.cep !== undefined ? b.cep : c.cep, city: c.city, uf: c.uf, notes: c.notes });
+        const f = clientFields({ code: c.code, client: c.name, street: b.street !== undefined ? b.street : c.raw, bairro: b.bairro !== undefined ? b.bairro : c.bairro, cep: b.cep !== undefined ? b.cep : c.cep, city: c.city, uf: c.uf, notes: c.notes, phone: c.phone });
         if (!clientUsable(f)) throw new HttpError(400, 'Informe a rua e o número ou um CEP completo.');
         f.address = Clean.fmtAddress(f); f.sig = clientSig(f);
         Object.assign(c, f, { lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '' });
@@ -903,12 +1076,24 @@ async function adminApi(req, res, url, p) {
     }
   }
   if (p === '/api/clients/clear' && m === 'POST') { db.clients = []; changed(); return json(res, 200, { ok: true }); }
-  if (p === '/api/optimize' && m === 'POST') return json(res, 200, await optimize());
-  if (p === '/api/clear-day' && m === 'POST') {
-    db.deliveries = []; db.routes = {}; db.summary = null;
-    for (const v of db.vehicles) v.status = 'livre';
-    changed(); broadcast('routes', { at: Date.now() });
-    return json(res, 200, { ok: true });
+  if (p === '/api/optimize' && m === 'POST') return json(res, 200, await optimize(dayParam((await readBody(req, 2000)).date)));
+  if (p === '/api/day/delete-open' && m === 'POST') {
+    /* Exclui só as entregas abertas do dia; entregues e não entregues ficam no histórico. */
+    const day = dayParam((await readBody(req, 2000)).date);
+    const gone = db.deliveries.filter(d => d.date === day && isOpen(d)), ids = new Set(gone.map(d => d.id));
+    for (const d of db.deliveries) if (d.rescheduledTo && ids.has(d.rescheduledTo)) d.rescheduledTo = null;
+    db.deliveries = db.deliveries.filter(d => !ids.has(d.id));
+    for (const k of Object.keys(db.routes)) if (k.endsWith('@' + day)) delete db.routes[k];
+    if (db.summary && db.summary.date === day) db.summary = null;
+    for (const v of db.vehicles) renumber(v.id, day);
+    refreshVehicleStatus();
+    changed(); broadcast('routes', { at: Date.now(), date: day });
+    return json(res, 200, { deleted: gone.length });
+  }
+  if (p === '/api/day/carry-over' && m === 'POST') {
+    const day = dayParam((await readBody(req, 2000)).date);
+    if (day > today()) throw new HttpError(400, 'Só dá para enviar para o dia seguinte as entregas de hoje ou de dias anteriores.');
+    return json(res, 200, carryOver(day));
   }
   throw new HttpError(404, 'Não encontrado.');
 }
@@ -918,35 +1103,52 @@ async function driverApi(req, res, token, action, url) {
   const v = db.vehicles.find(x => x.token === token);
   if (!v) throw new HttpError(404, 'Link inválido. Peça um novo link ao despachante.');
   const m = req.method;
-  const pending = () => db.deliveries.filter(d => d.vehicleId === v.id && d.status === 'pendente').sort((a, b) => a.order - b.order);
+  /* Paradas abertas do veículo num dia, na ordem da rota. */
+  const openOn = day => db.deliveries.filter(d => d.vehicleId === v.id && d.date === day && isOpen(d)).sort((a, b) => a.order - b.order);
   const mineStop = id => {
     const d = db.deliveries.find(x => x.id === str(id, 40) && x.vehicleId === v.id);
     if (!d) throw new HttpError(404, 'Parada não encontrada neste veículo.');
     return d;
   };
+  /* O motorista monta a rota de hoje ou de dias futuros, nunca do passado. */
+  const planDay = s => { const d = dayParam(s); if (d < today()) throw new HttpError(400, 'Esse dia já passou.'); return d; };
   if (!action && m === 'GET') {
-    const mine = db.deliveries.filter(d => d.vehicleId === v.id).sort((a, b) => a.order - b.order)
-      .map(d => ({ id: d.id, client: d.client, code: d.code, address: d.address, notes: d.notes, priority: d.priority, lat: d.lat, lng: d.lng, order: d.order, etaMin: d.etaMin, legKm: d.legKm, status: d.status, deliveredAt: d.deliveredAt, canRemove: !!(d.addedByDriver || d.takenByDriver), geoStatus: d.geoStatus, approx: d.approx }));
-    return json(res, 200, { vehicle: { name: v.name, plate: v.plate, driver: v.driver, active: v.active }, depot: db.depot ? { lat: db.depot.lat, lng: db.depot.lng } : null, stops: mine, hasClients: db.clients.length > 0 });
+    const day = dayParam(url.searchParams.get('date'));
+    const phoneOf = d => { const c = d.clientId ? db.clients.find(x => x.id === d.clientId) : null; return (c && c.phone) || ''; };
+    const mine = db.deliveries.filter(d => d.vehicleId === v.id && d.date === day).sort((a, b) => a.order - b.order)
+      .map(d => ({
+        id: d.id, client: d.client, code: d.code, address: d.address, notes: d.notes, priority: d.priority, phone: phoneOf(d), lat: d.lat, lng: d.lng, order: d.order, etaMin: d.etaMin, legKm: d.legKm,
+        status: d.status, deliveredAt: d.deliveredAt, startedAt: d.startedAt || null, failedAt: d.failedAt || null, failReason: d.failReason || '', failNote: d.failNote || '', doneNote: d.doneNote || '',
+        rescheduled: !!d.rescheduledTo, canRemove: isOpen(d) && !!(d.addedByDriver || d.takenByDriver), geoStatus: d.geoStatus, approx: d.approx
+      }));
+    return json(res, 200, { vehicle: { name: v.name, plate: v.plate, driver: v.driver, active: v.active }, depot: db.depot ? { lat: db.depot.lat, lng: db.depot.lng } : null, date: day, today: today(), reasons: FAIL_REASONS, stops: mine, hasClients: db.clients.length > 0 });
   }
   if (action === 'position' && m === 'POST') {
     const b = await readBody(req, 2000), lat = num(b.lat), lng = num(b.lng);
     if (!(validLat(lat) && validLng(lng))) throw new HttpError(400, 'Posição inválida.');
     v.lat = lat; v.lng = lng; v.updatedAt = Date.now();
-    v.status = pending().length ? 'em_rota' : 'livre';
+    v.status = openOn(today()).length ? 'em_rota' : 'livre';
     changed(); return json(res, 200, { ok: true });
   }
-  if (action === 'deliver' && m === 'POST') {
-    const b = await readBody(req, 2000);
+  if ((action === 'deliver' || action === 'status') && m === 'POST') {
+    const b = await readBody(req, 4000);
     const d = db.deliveries.find(x => x.id === str(b.id, 40) && x.vehicleId === v.id);
     if (!d) throw new HttpError(404, 'Entrega não encontrada neste veículo.');
-    if (d.status !== 'entregue') { d.status = 'entregue'; d.deliveredAt = Date.now(); }
-    v.status = pending().length ? 'em_rota' : 'livre';
-    if (d.byDriver) scheduleRoute(v.id);
+    const st = action === 'deliver' ? 'entregue' : str(b.status, 20);
+    if (!(action === 'deliver' && d.status === 'entregue')) setStatus(d, st, str(b.reason, 60), str(b.note, 300));
+    v.status = openOn(today()).length ? 'em_rota' : 'livre';
+    renumber(v.id, d.date);
+    if (d.byDriver || st === 'pendente') scheduleRoute(v.id, d.date);
     changed(); return json(res, 200, { ok: true });
   }
+  if (action === 'carry' && m === 'POST') {
+    const day = dayParam((await readBody(req, 2000)).date);
+    if (day > today()) throw new HttpError(400, 'Só dá para enviar para o dia seguinte as entregas de hoje ou de dias anteriores.');
+    return json(res, 200, carryOver(day, v.id));
+  }
   if (action === 'clients' && m === 'GET') {
-    const taken = new Map(db.deliveries.filter(d => d.status === 'pendente' && d.clientId).map(d => [d.clientId, d.vehicleId]));
+    const day = dayParam(url.searchParams.get('date'));
+    const taken = new Map(db.deliveries.filter(d => d.date === day && isOpen(d) && d.clientId).map(d => [d.clientId, d.vehicleId]));
     const known = new Set(db.vehicles.map(x => x.id));
     return json(res, 200, { results: searchClients(str(url.searchParams.get('q') || '', 80)).map(c => ({
       id: c.id, code: c.code, name: c.name, address: c.address, geoStatus: c.geoStatus,
@@ -954,17 +1156,17 @@ async function driverApi(req, res, token, action, url) {
     })) });
   }
   if (action === 'stop' && m === 'POST') {
-    const b = await readBody(req, 5000);
+    const b = await readBody(req, 5000), day = planDay(b.date);
     const c = b.clientId ? db.clients.find(x => x.id === str(b.clientId, 40)) : null;
     if (b.clientId && !c) throw new HttpError(404, 'Cliente não encontrado.');
     let d;
     if (c) {
-      const cur = db.deliveries.find(x => x.clientId === c.id && x.status === 'pendente');
+      const cur = openForClient(c.id, day);
       if (cur && cur.vehicleId === v.id) throw new HttpError(409, c.name + ' já está na sua rota.');
       if (cur && cur.vehicleId && db.vehicles.some(x => x.id === cur.vehicleId)) throw new HttpError(409, c.name + ' já está na rota de outro veículo. Fale com o despachante.');
       if (cur) { d = cur; d.takenByDriver = true; } // estava sem rota: o motorista assume
       else {
-        d = newDelivery({ client: c.name, address: c.address, notes: c.notes }, Date.now());
+        d = newDelivery({ client: c.name, address: c.address, notes: c.notes, date: day }, Date.now());
         Object.assign(d, { clientId: c.id, code: c.code || '' });
         if (c.geoStatus === 'ok') Object.assign(d, { lat: c.lat, lng: c.lng, label: c.label, approx: c.approx, geoStatus: 'ok', geoError: '' });
         else if (c.geoStatus === 'falhou') Object.assign(d, { geoStatus: 'falhou', geoError: c.geoError });
@@ -973,49 +1175,77 @@ async function driverApi(req, res, token, action, url) {
       }
     } else {
       if (!str(b.client, 120)) throw new HttpError(400, 'Informe o nome do cliente.');
-      d = newDelivery({ client: b.client, address: b.address, notes: b.notes }, Date.now());
+      d = newDelivery({ client: b.client, address: b.address, notes: b.notes, date: day }, Date.now());
       if (!d) throw new HttpError(400, 'Informe o endereço do cliente.');
       d.addedByDriver = true; db.deliveries.push(d);
     }
-    const last = db.deliveries.filter(x => x.vehicleId === v.id).reduce((mx, x) => Math.max(mx, x.order || 0), 0);
+    const last = db.deliveries.filter(x => x.vehicleId === v.id && x.date === day).reduce((mx, x) => Math.max(mx, x.order || 0), 0);
     Object.assign(d, { vehicleId: v.id, order: last + 1, byDriver: true, etaMin: null, legKm: null });
     if (d.geoStatus === 'pendente' && !d.clientId) runGeo(d.id);
-    renumber(v.id); scheduleRoute(v.id); changed();
+    renumber(v.id, day); scheduleRoute(v.id, day); changed();
     return json(res, 201, { id: d.id });
   }
   if (action === 'stop-remove' && m === 'POST') {
     const d = mineStop((await readBody(req, 2000)).id);
-    if (d.status !== 'pendente') throw new HttpError(400, 'Esta parada já foi entregue.');
+    if (!isOpen(d)) throw new HttpError(400, 'Esta parada já foi concluída.');
     if (d.addedByDriver) db.deliveries = db.deliveries.filter(x => x.id !== d.id);
     else if (d.takenByDriver) Object.assign(d, { vehicleId: null, order: 0, etaMin: null, legKm: null, byDriver: false, takenByDriver: false });
     else throw new HttpError(403, 'Esta parada foi definida pelo despachante. Fale com ele para retirar.');
-    renumber(v.id); scheduleRoute(v.id); changed();
+    renumber(v.id, d.date); scheduleRoute(v.id, d.date); changed();
     return json(res, 200, { ok: true });
   }
   if (action === 'stop-move' && m === 'POST') {
     const b = await readBody(req, 2000), d = mineStop(b.id), dir = b.dir === -1 ? -1 : 1;
-    const list = pending(), i = list.indexOf(d), j = i + dir;
+    const list = openOn(d.date), i = list.indexOf(d), j = i + dir;
     if (i < 0 || j < 0 || j >= list.length) return json(res, 200, { ok: true });
     [list[i].order, list[j].order] = [list[j].order, list[i].order];
     for (const x of list) x.byDriver = true; // o motorista assumiu a ordem desta rota
-    renumber(v.id); scheduleRoute(v.id); changed();
+    renumber(v.id, d.date); scheduleRoute(v.id, d.date); changed();
     return json(res, 200, { ok: true });
   }
   if (action === 'optimize' && m === 'POST') {
-    const list = pending(), located = list.filter(d => d.geoStatus === 'ok'), rest = list.filter(d => d.geoStatus !== 'ok');
+    const day = planDay((await readBody(req, 2000)).date);
+    const list = openOn(day), located = list.filter(d => d.geoStatus === 'ok'), rest = list.filter(d => d.geoStatus !== 'ok');
     if (located.length < 2) throw new HttpError(400, 'Você precisa de ao menos 2 paradas pendentes com endereço localizado para otimizar.');
-    const recent = v.updatedAt && Date.now() - v.updatedAt < 30 * 60000 && validLat(num(v.lat)) && validLng(num(v.lng));
+    const recent = day === today() && v.updatedAt && Date.now() - v.updatedAt < 30 * 60000 && validLat(num(v.lat)) && validLng(num(v.lng));
     const start = recent ? { lat: v.lat, lng: v.lng } : (db.depot || located[0]);
     const end = db.depot || start;
     const before = pathKm(start, located, end);
     const best = buildOrder(start, located, end);
-    const doneCount = db.deliveries.filter(d => d.vehicleId === v.id && d.status !== 'pendente').length;
+    const doneCount = db.deliveries.filter(d => d.vehicleId === v.id && d.date === day && !isOpen(d)).length;
     [...best, ...rest].forEach((d, i) => { d.order = doneCount + i + 1; d.byDriver = true; });
-    renumber(v.id); scheduleRoute(v.id); changed();
+    renumber(v.id, day); scheduleRoute(v.id, day); changed();
     return json(res, 200, { stops: best.length, beforeKm: before, afterKm: pathKm(start, best, end), fromGps: !!recent, unlocated: rest.length });
   }
   throw new HttpError(404, 'Não encontrado.');
 }
+
+/* ---------------- dados de versões anteriores ---------------- */
+/* Entregas sem data ganham a data de hoje (ou a do dia em que foram entregues); rotas passam a ser por dia.
+   Nada é apagado: só completa o que falta. */
+function migrate() {
+  const t = today();
+  if (!Array.isArray(db.deliveries)) db.deliveries = [];
+  for (const d of db.deliveries) if (!validDay(d.date)) d.date = d.status === 'entregue' && d.deliveredAt ? dayOf(d.deliveredAt) : t;
+  for (const k of Object.keys(db.routes || {})) if (!k.includes('@')) { db.routes[routeKey(k, t)] = db.routes[k]; delete db.routes[k]; }
+  if (db.summary && !db.summary.date) db.summary.date = t;
+  pruneRoutes();
+}
+/* O traçado das rotas ocupa espaço: guarda só de anteontem em diante. */
+function pruneRoutes() {
+  const min = addDays(today(), -2); let n = 0;
+  for (const k of Object.keys(db.routes)) if ((k.split('@')[1] || '') < min) { delete db.routes[k]; n++; }
+  return n;
+}
+let lastDay = null;
+setInterval(() => {
+  const t = today();
+  if (t === lastDay) return;
+  lastDay = t;
+  if (pruneRoutes()) persist();
+  refreshVehicleStatus();
+  broadcast('state', publicState()); // o painel e os motoristas passam a ver o dia novo
+}, 60000).unref();
 
 /* ---------------- arquivos estáticos ---------------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
@@ -1036,7 +1266,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/healthz') return json(res, 200, { ok: true });
     let m;
     if ((m = p.match(/^\/m\/([a-f0-9]{16,64})$/)) && req.method === 'GET') return sendFile(res, 'motorista.html');
-    if ((m = p.match(/^\/api\/driver\/([a-f0-9]{16,64})(?:\/(position|deliver|clients|stop|stop-remove|stop-move|optimize))?$/))) return await driverApi(req, res, m[1], m[2], url);
+    if ((m = p.match(/^\/api\/driver\/([a-f0-9]{16,64})(?:\/(position|deliver|clients|stop|stop-remove|stop-move|optimize|status|carry))?$/))) return await driverApi(req, res, m[1], m[2], url);
     if (!isAdmin(req)) {
       res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Painel de Rotas", charset="UTF-8"', 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('Acesso restrito. Informe a senha do painel.');
@@ -1056,6 +1286,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const saved = await store.load();
     if (saved) db = { ...db, ...saved };
+    migrate();
   } catch (e) {
     console.error('Não foi possível carregar os dados (' + store.kind + '): ' + e.message);
     process.exit(1);

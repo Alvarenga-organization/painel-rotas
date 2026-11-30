@@ -25,9 +25,27 @@ const fmtHour = t => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', 
 let toastT = null;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 4200); }
 
-let S = { vehicles: [], deliveries: [], depot: null, settings: { suffix: '' }, summary: null, geoPending: 0 };
+let S = { vehicles: [], deliveries: [], depot: null, settings: { suffix: '' }, summary: null, geoPending: 0, today: '', stateFrom: '', failReasons: [] };
 let routes = {};
 let gotState = false;
+
+/* ---------------- dia em operação e situação das entregas ---------------- */
+/* Datas em AAAA-MM-DD (dia planejado da entrega). O painel mostra e roteiriza um dia por vez. */
+let opDay = '';
+const addDays = (s, n) => { const d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const WEEKDAYS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const fmtDay = s => s.slice(8, 10) + '/' + s.slice(5, 7);
+const wdName = s => WEEKDAYS[new Date(s + 'T12:00:00Z').getUTCDay()];
+const dayLabel = s => wdName(s) + ' ' + fmtDay(s) + (s === S.today ? ' (hoje)' : '');
+const isOpen = d => d.status === 'pendente' || d.status === 'em_andamento';
+const dayDels = () => S.deliveries.filter(d => d.date === opDay);
+const STATUS_TXT = { pendente: 'Pendente', em_andamento: 'Em andamento', entregue: 'Entregue', nao_entregue: 'Não entregue' };
+function statusChip(d) {
+  if (d.status === 'entregue') return h('span', { class: 'chip ok' }, '✓ Entregue' + (d.deliveredAt ? ' às ' + fmtHour(d.deliveredAt) : ''));
+  if (d.status === 'nao_entregue') return h('span', { class: 'chip warn', title: d.failNote || '' }, '✕ Não entregue' + (d.failReason ? ': ' + d.failReason : ''));
+  if (d.status === 'em_andamento') return h('span', { class: 'chip next' }, '▶ Em andamento');
+  return null;
+}
 const COLORS = ['#1456d6', '#d9570b', '#128a4f', '#8a3fd1', '#0b8aa6', '#c2185b', '#7a6a00', '#455a64'];
 const colorOf = id => { const i = S.vehicles.findIndex(v => v.id === id); return i < 0 ? '#7b8a96' : COLORS[i % COLORS.length]; };
 const STALE_MS = 120000;
@@ -43,7 +61,7 @@ const pinIcon = (txt, color, cls) => L.divIcon({ className: '', html: '<div clas
 function fitAll() {
   const pts = [];
   if (S.depot) pts.push([S.depot.lat, S.depot.lng]);
-  S.deliveries.forEach(d => { if (d.geoStatus === 'ok') pts.push([d.lat, d.lng]); });
+  dayDels().forEach(d => { if (d.geoStatus === 'ok') pts.push([d.lat, d.lng]); });
   if (pts.length) { map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 15 }); fitted = true; }
 }
 function drawRoutes() {
@@ -53,7 +71,11 @@ function drawRoutes() {
     L.polyline(r.geometry, { color: colorOf(vid), weight: 5, opacity: 0.8, dashArray: r.straight ? '6 8' : null }).addTo(gRoutes);
   }
 }
-async function loadRoutes() { try { routes = await api('GET', '/api/routes'); drawRoutes(); renderKpis(); renderFleet(); } catch (e) { /* tenta de novo no próximo evento */ } }
+async function loadRoutes() {
+  const day = opDay;
+  if (!day) return;
+  try { const r = await api('GET', '/api/routes?date=' + day); if (day !== opDay) return; routes = r; drawRoutes(); renderKpis(); renderFleet(); renderList(); } catch (e) { /* tenta de novo no próximo evento */ }
+}
 
 function renderMap() {
   if (S.depot) {
@@ -62,22 +84,24 @@ function renderMap() {
   }
   const ids = S.vehicles.map(v => v.id).join(',');
   if (ids !== lastVehIds) { lastVehIds = ids; drawRoutes(); }
-  const key = S.deliveries.map(d => [d.id, d.order, d.status, d.vehicleId, d.lat, d.lng, d.priority, d.geoStatus].join()).join('|') + '#' + ids;
+  const dels = dayDels();
+  const key = opDay + '#' + dels.map(d => [d.id, d.order, d.status, d.vehicleId, d.lat, d.lng, d.priority, d.geoStatus].join()).join('|') + '#' + ids;
   if (key !== lastDelKey) {
     lastDelKey = key; gDel.clearLayers(); delMarkers.clear();
-    for (const d of S.deliveries) {
+    for (const d of dels) {
       if (d.geoStatus !== 'ok') continue;
-      const done = d.status === 'entregue';
-      const cls = (d.priority === 'alta' && !done ? 'alta ' : '') + (done ? 'done' : '');
-      const m = L.marker([d.lat, d.lng], { icon: pinIcon(done ? '✓' : (d.order || '·'), done ? '#7b8a96' : colorOf(d.vehicleId), cls) }).addTo(gDel);
+      const done = d.status === 'entregue', failed = d.status === 'nao_entregue', closed = done || failed;
+      const cls = (d.priority === 'alta' && !closed ? 'alta ' : '') + (done ? 'done' : failed ? 'fail' : d.status === 'em_andamento' ? 'now' : '');
+      const m = L.marker([d.lat, d.lng], { icon: pinIcon(done ? '✓' : failed ? '✕' : (d.order || '·'), closed ? '#7b8a96' : colorOf(d.vehicleId), cls) }).addTo(gDel);
       const veh = S.vehicles.find(v => v.id === d.vehicleId);
       m.bindPopup(h('div', {}, h('b', {}, d.client), h('br'), d.address, d.notes ? h('div', {}, d.notes) : null,
-        h('div', { class: 'hint' }, veh ? veh.name + (d.etaMin != null && !done ? ' · chegada em ' + fmtMin(d.etaMin) : '') : 'Sem rota')));
+        closed || d.status === 'em_andamento' ? h('div', {}, STATUS_TXT[d.status] + (d.failReason ? ': ' + d.failReason : '') + (d.failNote ? ' (' + d.failNote + ')' : '')) : null,
+        h('div', { class: 'hint' }, veh ? veh.name + (d.etaMin != null && !closed ? ' · chegada em ' + fmtMin(d.etaMin) : '') : 'Sem rota')));
       delMarkers.set(d.id, m);
     }
   }
   updateVehicleMarkers();
-  if (!fitted && (S.depot || S.deliveries.some(d => d.geoStatus === 'ok'))) fitAll();
+  if (!fitted && (S.depot || dels.some(d => d.geoStatus === 'ok'))) fitAll();
 }
 function updateVehicleMarkers() {
   const present = new Set();
@@ -95,20 +119,20 @@ function updateVehicleMarkers() {
 }
 
 /* ---------------- indicadores ---------------- */
-function pendingOf(v) { return S.deliveries.filter(d => d.vehicleId === v.id && d.status === 'pendente'); }
+function pendingOf(v) { return dayDels().filter(d => d.vehicleId === v.id && isOpen(d)); }
 function renderKpis() {
-  const total = S.deliveries.length, done = S.deliveries.filter(d => d.status === 'entregue').length;
+  const dels = dayDels(), total = dels.length, done = dels.filter(d => d.status === 'entregue').length;
   const onRoad = S.vehicles.filter(v => v.active && v.status === 'em_rota').length;
   let km = 0; for (const v of S.vehicles) if (routes[v.id] && pendingOf(v).length) km += routes[v.id].distanceM / 1000;
   let eco = '–', ecoS = '';
-  if (S.summary && S.summary.baselineKm > 0) { const p = Math.round((1 - S.summary.optimizedKm / S.summary.baselineKm) * 100); eco = (p > 0 ? '−' : '+') + Math.abs(p) + '%'; ecoS = 'estimado'; }
+  if (S.summary && S.summary.date === opDay && S.summary.baselineKm > 0) { const p = Math.round((1 - S.summary.optimizedKm / S.summary.baselineKm) * 100); eco = (p > 0 ? '−' : '+') + Math.abs(p) + '%'; ecoS = 'estimado'; }
   const item = (t, v, s) => h('div', {}, h('dt', {}, t), h('dd', {}, v, s ? h('small', {}, s) : null));
-  $('#kpis').replaceChildren(item('Entregas', done + '/' + total, 'concluídas'), item('Veículos em rota', String(onRoad), 'de ' + S.vehicles.filter(v => v.active).length),
+  $('#kpis').replaceChildren(item('Entregas do dia', done + '/' + total, 'entregues'), item('Veículos em rota', String(onRoad), 'de ' + S.vehicles.filter(v => v.active).length),
     item('Km nas ruas', fmtKm(km)), item('Economia', eco, ecoS));
 }
 function renderSummary() {
   const s = $('#summary'), m = S.summary;
-  if (!m) { s.hidden = true; return; }
+  if (!m || m.date !== opDay) { s.hidden = true; return; }
   s.hidden = false;
   const p = Math.round((1 - m.optimizedKm / m.baselineKm) * 100);
   s.replaceChildren('Última otimização às ' + fmtHour(m.at) + ': ', h('b', {}, m.stops + ' paradas em ' + m.vehicles + ' veículos'), '. ',
@@ -125,23 +149,27 @@ function setPickDelivery(on) {
   if (on) toast('Clique no mapa, no local da entrega. Use o zoom para ficar preciso.');
 }
 function deliveryRow(d, vc) {
-  const done = d.status === 'entregue', failed = d.geoStatus === 'falhou', locating = d.geoStatus === 'pendente';
-  return h('div', { class: 'row' + (done ? ' done' : ''), style: '--vc:' + (vc || '#7b8a96'), onclick: () => focusDelivery(d) },
-    h('span', { class: 'num' }, done ? '✓' : (d.order || '·')),
+  const open = isOpen(d), failed = d.geoStatus === 'falhou', locating = d.geoStatus === 'pendente';
+  const delMsg = open ? 'Remover a entrega de ' + d.client + '?' : 'Esta entrega já foi concluída e faz parte do histórico do Planejado x Realizado. Remover mesmo assim a entrega de ' + d.client + '?';
+  return h('div', { class: 'row' + (d.status === 'entregue' ? ' done' : d.status === 'nao_entregue' ? ' failed' : ''), style: '--vc:' + (vc || '#7b8a96'), onclick: () => focusDelivery(d) },
+    h('span', { class: 'num' }, d.status === 'entregue' ? '✓' : d.status === 'nao_entregue' ? '✕' : (d.order || '·')),
     h('div', {}, h('div', { class: 'who' }, d.code ? h('span', { class: 'code' }, d.code) : null, d.client), h('div', { class: 'addr' }, d.address),
       h('div', { class: 'chips' },
-        d.priority === 'alta' ? h('span', { class: 'chip alta' }, 'Prioridade alta') : null,
+        statusChip(d),
+        d.priority === 'alta' && open ? h('span', { class: 'chip alta' }, 'Prioridade alta') : null,
         locating ? h('span', { class: 'chip' }, 'Localizando…') : null,
         failed ? h('span', { class: 'chip warn' }, d.geoError || 'Não encontrado') : null,
         d.approx ? h('span', { class: 'chip warn', title: 'O número não foi encontrado; o ponto é da rua.' }, 'Posição aproximada') : null,
-        done ? h('span', { class: 'chip ok' }, 'Entregue às ' + fmtHour(d.deliveredAt)) : null,
-        d.addedByDriver ? h('span', { class: 'chip' }, 'Incluída pelo motorista') : null)),
+        d.rescheduledTo ? h('span', { class: 'chip' }, 'Enviada para outro dia') : null,
+        d.rescheduledFrom ? h('span', { class: 'chip' }, 'Reagendada de outro dia') : null,
+        d.addedByDriver ? h('span', { class: 'chip' }, 'Incluída pelo motorista') : null),
+      d.failNote || d.doneNote ? h('div', { class: 'hint' }, 'Motorista: ' + (d.failNote || d.doneNote)) : null),
     h('div', { class: 'right' },
-      !done && d.etaMin != null ? 'em ' + fmtMin(d.etaMin) : null,
+      open && d.etaMin != null ? 'em ' + fmtMin(d.etaMin) : null,
       h('div', { class: 'mini' },
         failed ? h('button', { type: 'button', title: 'Tentar localizar de novo', 'aria-label': 'Tentar localizar de novo', onclick: e => { e.stopPropagation(); api('PATCH', '/api/deliveries/' + d.id, { retry: true }).catch(x => toast(x.message)); } }, '↻') : null,
-        !done ? h('button', { type: 'button', title: 'Editar', 'aria-label': 'Editar entrega de ' + d.client, onclick: e => { e.stopPropagation(); startEdit(d); } }, '✎') : null,
-        h('button', { type: 'button', title: 'Remover', 'aria-label': 'Remover entrega de ' + d.client, onclick: e => { e.stopPropagation(); if (confirm('Remover a entrega de ' + d.client + '?')) api('DELETE', '/api/deliveries/' + d.id).catch(x => toast(x.message)); } }, '×'))));
+        open ? h('button', { type: 'button', title: 'Editar', 'aria-label': 'Editar entrega de ' + d.client, onclick: e => { e.stopPropagation(); startEdit(d); } }, '✎') : null,
+        h('button', { type: 'button', title: 'Remover', 'aria-label': 'Remover entrega de ' + d.client, onclick: e => { e.stopPropagation(); if (confirm(delMsg)) api('DELETE', '/api/deliveries/' + d.id).catch(x => toast(x.message)); } }, '×'))));
 }
 function focusDelivery(d) {
   selected = d.id;
@@ -150,20 +178,26 @@ function focusDelivery(d) {
 }
 function renderList() {
   const box = $('#dlist'); box.replaceChildren();
-  if (!S.deliveries.length) { box.append(h('div', { class: 'empty' }, 'Nenhuma entrega ainda. Adicione uma entrega acima ou importe a planilha do seu sistema na aba Importar.')); return; }
+  const all = dayDels();
+  $('#dayend').hidden = !all.length;
+  if (!all.length) { box.append(h('div', { class: 'empty' }, 'Nenhuma entrega planejada para ' + dayLabel(opDay) + '. Adicione uma entrega acima, distribua entregas na aba Semana ou importe a planilha na aba Clientes.')); return; }
   for (const v of S.vehicles) {
-    const ds = S.deliveries.filter(d => d.vehicleId === v.id).sort((a, b) => a.order - b.order);
+    const ds = all.filter(d => d.vehicleId === v.id).sort((a, b) => a.order - b.order);
     if (!ds.length) continue;
-    const r = routes[v.id], pend = ds.filter(d => d.status === 'pendente').length, own = ds.some(d => d.byDriver && d.status === 'pendente');
+    const r = routes[v.id], pend = ds.filter(isOpen).length, own = ds.some(d => d.byDriver && isOpen(d));
+    const ok = ds.filter(d => d.status === 'entregue').length, nok = ds.filter(d => d.status === 'nao_entregue').length;
     box.append(h('div', { class: 'grp', style: '--c:' + colorOf(v.id) },
       h('div', { class: 'grp-h' }, h('h2', {}, v.name + (v.driver ? ' · ' + v.driver : '')),
-        h('span', { class: 'meta' }, (ds.length - pend) + '/' + ds.length + ' entregues' + (r && pend ? ' · ' + fmtKm(r.distanceM / 1000) + ' · ' + fmtMin(r.durationS / 60) : '')),
+        h('span', { class: 'meta' }, ok + '/' + ds.length + ' entregues' + (nok ? ' · ' + nok + ' não entregue' + (nok > 1 ? 's' : '') : '') + (r && pend ? ' · ' + fmtKm(r.distanceM / 1000) + ' · ' + fmtMin(r.durationS / 60) : '')),
         own ? h('span', { class: 'chip next', title: '"Otimizar rotas" não mexe nesta rota enquanto houver paradas pendentes montadas pelo motorista.' }, 'Rota montada pelo motorista') : null),
       ds.map(d => deliveryRow(d, colorOf(v.id)))));
   }
-  const loose = S.deliveries.filter(d => d.geoStatus === 'ok' && d.status === 'pendente' && !S.vehicles.some(v => v.id === d.vehicleId));
+  const noVeh = d => !S.vehicles.some(v => v.id === d.vehicleId);
+  const loose = all.filter(d => d.geoStatus === 'ok' && isOpen(d) && noVeh(d));
   if (loose.length) box.append(h('div', { class: 'grp' }, h('div', { class: 'grp-h' }, h('h2', {}, 'Sem rota'), h('span', { class: 'meta' }, loose.length + ' aguardando otimização')), loose.map(d => deliveryRow(d))));
-  const geo = S.deliveries.filter(d => d.geoStatus !== 'ok');
+  const closedNoVeh = all.filter(d => !isOpen(d) && noVeh(d));
+  if (closedNoVeh.length) box.append(h('div', { class: 'grp' }, h('div', { class: 'grp-h' }, h('h2', {}, 'Concluídas sem veículo'), h('span', { class: 'meta' }, closedNoVeh.length + ' (veículo removido ou reagendadas)')), closedNoVeh.map(d => deliveryRow(d))));
+  const geo = all.filter(d => d.geoStatus !== 'ok' && isOpen(d));
   if (geo.length) box.append(h('div', { class: 'grp' }, h('div', { class: 'grp-h' }, h('h2', {}, 'Endereço não localizado'), h('span', { class: 'meta' }, geo.length + ' para conferir')), geo.map(d => deliveryRow(d))));
 }
 
@@ -205,7 +239,7 @@ async function selectResult(r, btn) {
 /* Lista de veículos do campo "Veículo" do formulário de entrega. */
 function renderVehSelect() {
   const sel = $('#f-veh'), cur = sel.value;
-  const own = new Set(S.deliveries.filter(d => d.byDriver && d.status === 'pendente' && d.vehicleId).map(d => d.vehicleId));
+  const own = new Set(dayDels().filter(d => d.byDriver && isOpen(d) && d.vehicleId).map(d => d.vehicleId));
   const opts = S.vehicles.map(v => [v.id, v.name + (v.driver ? ' · ' + v.driver : '') + (own.has(v.id) ? ' (rota do motorista)' : '') + (v.active ? '' : ' (inativo)')]);
   const key = JSON.stringify(opts);
   if (sel.dataset.k === key) return; // não fecha a lista aberta à toa
@@ -216,13 +250,14 @@ function renderVehSelect() {
 function resetDeliveryForm() {
   editingDelivery = null; chosen = null; pickedClient = null; if (typeof closeSugg === 'function') closeSugg();
   if (pickDelivery) setPickDelivery(false);
-  $('#dform').reset(); $('#results').replaceChildren(); $('#preview').hidden = true; gPrev.clearLayers();
+  $('#dform').reset(); $('#f-date').value = opDay; $('#results').replaceChildren(); $('#preview').hidden = true; gPrev.clearLayers();
   $('#addsum').textContent = 'Nova entrega'; $('#btn-add').textContent = 'Adicionar entrega'; $('#btn-cancel').hidden = true;
 }
 function startEdit(d) {
   editingDelivery = d; chosen = null;
   $('#addbox').open = true; $('#f-client').value = d.client; $('#f-addr').value = d.address; $('#f-prio').value = d.priority; $('#f-notes').value = d.notes || '';
   $('#f-veh').value = S.vehicles.some(v => v.id === d.vehicleId) ? d.vehicleId : '';
+  $('#f-date').value = d.date;
   $('#results').replaceChildren(); $('#preview').hidden = true; gPrev.clearLayers();
   $('#addsum').textContent = 'Corrigir entrega'; $('#btn-add').textContent = 'Salvar correção'; $('#btn-cancel').hidden = false;
   $('#f-addr').focus(); $('#addbox').scrollIntoView({ block: 'nearest' });
@@ -240,29 +275,42 @@ $('#dform').addEventListener('submit', async e => {
   if (pickedClient && !editingDelivery) body.clientId = pickedClient.id;
   const vid = $('#f-veh').value, vname = vid ? $('#f-veh').selectedOptions[0].textContent : '';
   const curVid = editingDelivery && S.vehicles.some(v => v.id === editingDelivery.vehicleId) ? editingDelivery.vehicleId : '';
-  if (editingDelivery ? vid !== curVid : vid) body.vehicleId = vid;
+  const date = $('#f-date').value || opDay, newDay = editingDelivery && date !== editingDelivery.date;
+  if (editingDelivery ? vid !== curVid || (newDay && vid) : vid) body.vehicleId = vid;
+  if (!editingDelivery || newDay) body.date = date;
+  const otherDay = date !== opDay ? ' Ela está em ' + dayLabel(date) + '.' : '';
   const b = $('#btn-add'); b.disabled = true;
   try {
     if (editingDelivery) {
       const d = editingDelivery;
       if (address === d.address && !chosen && d.geoStatus === 'ok') delete body.address;
       await api('PATCH', '/api/deliveries/' + d.id, body);
-      toast(body.vehicleId ? 'Entrega movida para a rota de ' + vname + '.' : body.vehicleId === '' ? 'Entrega retirada da rota. Use "Otimizar rotas" para incluí-la.' : 'Entrega atualizada.');
+      toast((body.vehicleId ? 'Entrega movida para a rota de ' + vname + '.' : body.vehicleId === '' || newDay ? 'Entrega atualizada e fora de rota. Use "Otimizar rotas" para incluí-la.' : 'Entrega atualizada.') + (newDay ? otherDay : ''));
     } else {
       await api('POST', '/api/deliveries', body);
-      toast(vid ? 'Entrega incluída no fim da rota de ' + vname + '.' : chosen ? 'Entrega adicionada. Use "Otimizar rotas" para incluí-la.' : 'Entrega adicionada. O sistema está localizando o endereço.');
+      toast((vid ? 'Entrega incluída no fim da rota de ' + vname + '.' : chosen ? 'Entrega adicionada. Use "Otimizar rotas" para incluí-la.' : 'Entrega adicionada. O sistema está localizando o endereço.') + otherDay);
     }
     resetDeliveryForm();
   } catch (err) { toast(err.message); } finally { b.disabled = false; }
 });
-$('#btn-clear').addEventListener('click', async () => {
-  if (!confirm('Apagar todas as entregas e rotas do dia? Os veículos e o depósito continuam cadastrados.')) return;
-  try { await api('POST', '/api/clear-day'); routes = {}; drawRoutes(); toast('Entregas do dia apagadas.'); } catch (e) { toast(e.message); }
+$('#btn-carry').addEventListener('click', async () => {
+  const day = opDay, n = dayDels().filter(d => isOpen(d) || (d.status === 'nao_entregue' && !d.rescheduledTo)).length;
+  if (day > S.today) return toast('Este dia ainda não chegou. Para mudar entregas de dia, use a aba Semana.');
+  if (!n) return toast('Nenhuma entrega não entregue para enviar em ' + dayLabel(day) + '.');
+  const to = addDays(day, 1) < S.today ? S.today : addDays(day, 1);
+  if (!confirm('Enviar ' + n + ' entrega(s) não entregue(s) de ' + dayLabel(day) + ' para ' + dayLabel(to) + '?\n\nAs pendentes ficam registradas como "não entregue (Reagendada)" neste dia, e uma cópia de cada uma vai para ' + fmtDay(to) + ', no mesmo veículo.')) return;
+  try { const r = await api('POST', '/api/day/carry-over', { date: day }); toast(r.sent + ' entrega(s) enviada(s) para ' + dayLabel(r.next) + '.'); } catch (e) { toast(e.message); }
+});
+$('#btn-delopen').addEventListener('click', async () => {
+  const day = opDay, n = dayDels().filter(isOpen).length;
+  if (!n) return toast('Não há entregas pendentes em ' + dayLabel(day) + '.');
+  if (!confirm('Excluir as ' + n + ' entrega(s) pendente(s) de ' + dayLabel(day) + '? As entregues e as não entregues continuam no histórico.')) return;
+  try { const r = await api('POST', '/api/day/delete-open', { date: day }); routes = {}; drawRoutes(); toast(r.deleted + ' entrega(s) pendente(s) excluída(s).'); } catch (e) { toast(e.message); }
 });
 $('#btn-opt').addEventListener('click', async () => {
   const b = $('#btn-opt'); b.disabled = true; b.textContent = 'Calculando rotas…';
   try {
-    const s = await api('POST', '/api/optimize');
+    const s = await api('POST', '/api/optimize', { date: opDay });
     await loadRoutes(); fitAll();
     toast('Rotas geradas para ' + s.stops + ' entregas em ' + s.vehicles + ' veículos.');
   } catch (e) { toast(e.message); } finally { b.disabled = false; b.textContent = 'Otimizar rotas'; }
@@ -275,7 +323,7 @@ function renderFleet() {
   const box = $('#vlist'); box.replaceChildren();
   if (!S.vehicles.length) box.append(h('div', { class: 'empty' }, 'Nenhum veículo cadastrado. Use o formulário abaixo.'));
   for (const v of S.vehicles) {
-    const all = S.deliveries.filter(d => d.vehicleId === v.id), pend = all.filter(d => d.status === 'pendente').length, r = routes[v.id];
+    const all = dayDels().filter(d => d.vehicleId === v.id), pend = all.filter(isOpen).length, r = routes[v.id];
     const stale = !v.updatedAt || Date.now() - v.updatedAt > STALE_MS;
     const link = location.origin + '/m/' + v.token;
     const input = h('input', { readonly: true, value: link, 'aria-label': 'Link do motorista de ' + v.name, onfocus: e => e.target.select() });
@@ -284,7 +332,7 @@ function renderFleet() {
       h('div', { class: 'chips', style: 'margin:0' },
         h('span', { class: 'chip' + (v.status === 'em_rota' ? ' next' : '') }, v.active ? (v.status === 'em_rota' ? 'Em rota' : 'Disponível') : 'Fora de serviço'),
         v.updatedAt ? h('span', { class: 'chip' + (stale ? ' warn' : ' ok') }, (stale ? 'Sem sinal ' : 'Sinal ') + ago(v.updatedAt)) : h('span', { class: 'chip' }, 'Ainda sem sinal de GPS')),
-      h('p', { class: 'hint' }, all.length ? (all.length - pend) + '/' + all.length + ' entregues' + (r && pend ? ' · ' + fmtKm(r.distanceM / 1000) + ' · ' + fmtMin(r.durationS / 60) : '') : 'Sem entregas atribuídas'),
+      h('p', { class: 'hint' }, (all.length ? all.filter(d => d.status === 'entregue').length + '/' + all.length + ' entregues em ' + dayLabel(opDay) + (r && pend ? ' · ' + fmtKm(r.distanceM / 1000) + ' · ' + fmtMin(r.durationS / 60) : '') : 'Sem entregas em ' + dayLabel(opDay))),
       h('div', { class: 'field' }, h('label', {}, 'Link do motorista (abra no celular dele)'),
         h('div', { class: 'linkbox' }, input, h('button', { class: 'btn small', type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(link); toast('Link copiado.'); } catch (e) { input.select(); toast('Selecionei o link. Use copiar do celular.'); } } }, 'Copiar'))),
       h('div', { class: 'inline' },
@@ -364,7 +412,7 @@ map.on('click', e => {
 let sheet = null, importTotal = 0, pickClientId = null;
 const RX = {
   code: /(c[oó]d|\bid\b|matr[ií]cula)/i, client: /(cliente|nome|raz[aã]o|fantasia|destinat)/i, street: /(endere[cç]o|logradouro|\brua\b)/i,
-  bairro: /bairro/i, cep: /\bcep\b/i, city: /(cidade|munic)/i, uf: /^(uf|estado)$/i, notes: /(obs|observa)/i
+  bairro: /bairro/i, cep: /\bcep\b/i, city: /(cidade|munic)/i, uf: /^(uf|estado)$/i, notes: /(obs|observa)/i, phone: /(fone|telefone|celular|whats|contato)/i
 };
 $('#f-file').addEventListener('change', async e => {
   const f = e.target.files[0]; if (!f) return;
@@ -388,12 +436,12 @@ function buildMapping() {
   const set = (id, blank, val) => { $(id).replaceChildren(...opts(blank)); $(id).value = val; $(id).onchange = updatePreview; };
   set('#m-code', true, code); set('#m-client', false, client || String(sheet.cols[0]));
   set('#m-street', false, find(RX.street, skipCode) || String(sheet.cols[Math.min(1, sheet.cols.length - 1)]));
-  set('#m-bairro', true, find(RX.bairro)); set('#m-cep', true, find(RX.cep)); set('#m-city', true, find(RX.city)); set('#m-uf', true, find(RX.uf)); set('#m-notes', true, find(RX.notes));
+  set('#m-bairro', true, find(RX.bairro)); set('#m-cep', true, find(RX.cep)); set('#m-city', true, find(RX.city)); set('#m-uf', true, find(RX.uf)); set('#m-notes', true, find(RX.notes)); set('#m-phone', true, find(RX.phone, skipCode));
   $('#mapping').hidden = false; updatePreview();
 }
 function composeRows() {
   const v = (r, id) => ($(id).value === '' ? '' : (r[+$(id).value] || ''));
-  return sheet.rows.map(r => ({ code: v(r, '#m-code'), client: v(r, '#m-client'), street: v(r, '#m-street'), bairro: v(r, '#m-bairro'), cep: v(r, '#m-cep'), city: v(r, '#m-city'), uf: v(r, '#m-uf'), notes: v(r, '#m-notes') }));
+  return sheet.rows.map(r => ({ code: v(r, '#m-code'), client: v(r, '#m-client'), street: v(r, '#m-street'), bairro: v(r, '#m-bairro'), cep: v(r, '#m-cep'), city: v(r, '#m-city'), uf: v(r, '#m-uf'), notes: v(r, '#m-notes'), phone: v(r, '#m-phone') }));
 }
 function updatePreview() {
   const rows = composeRows(), tb = $('#m-preview'); tb.replaceChildren();
@@ -420,9 +468,9 @@ $('#btn-import').addEventListener('click', async () => {
   if (!rows.length) return;
   const b = $('#btn-import'); b.disabled = true; b.textContent = 'Enviando…';
   try {
-    const r = await api('POST', '/api/clients/import', { rows, alsoDeliver: $('#m-also').checked });
+    const r = await api('POST', '/api/clients/import', { rows, alsoDeliver: $('#m-also').checked, date: opDay });
     importTotal = r.created + r.updated;
-    toast(r.created + ' clientes novos, ' + r.updated + ' atualizados' + (r.delivered ? ', ' + r.delivered + ' incluídos nas entregas de hoje' : '') + '. Localizando os endereços…' + (r.truncated ? ' (limite de 20.000 linhas)' : ''));
+    toast(r.created + ' clientes novos, ' + r.updated + ' atualizados' + (r.delivered ? ', ' + r.delivered + ' incluídos nas entregas de ' + dayLabel(opDay) : '') + '. Localizando os endereços…' + (r.truncated ? ' (limite de 20.000 linhas)' : ''));
     $('#mapping').hidden = true; $('#f-file').value = ''; sheet = null; $('#m-also').checked = false;
   } catch (e) { toast(e.message); } finally { b.disabled = false; b.textContent = 'Importar clientes'; }
 });
@@ -489,7 +537,7 @@ function renderSugg(items, q) {
     h('div', { class: 'opt-t' }, c.code ? h('span', { class: 'code' }, c.code) : null, c.name),
     h('div', { class: 'opt-a' }, c.address),
     (c.inRoute || c.geoStatus !== 'ok') ? h('div', { class: 'chips' },
-      c.inRoute ? h('span', { class: 'chip warn' }, 'Já na rota de hoje') : null,
+      c.inRoute ? h('span', { class: 'chip warn' }, 'Já nas entregas de ' + fmtDay($('#f-date').value || opDay)) : null,
       c.geoStatus === 'falhou' ? h('span', { class: 'chip warn' }, 'Endereço não localizado') : null,
       c.geoStatus === 'pendente' ? h('span', { class: 'chip' }, 'Localizando…') : null) : null)));
   suggBox.hidden = false; clientInput.setAttribute('aria-expanded', 'true');
@@ -509,7 +557,7 @@ clientInput.addEventListener('input', () => {
   if (!q || !S.clientCount) { closeSugg(); return; }
   suggTimer = setTimeout(async () => {
     const seq = ++suggSeq;
-    try { const r = await api('GET', '/api/clients/search?q=' + encodeURIComponent(q)); if (seq === suggSeq && document.activeElement === clientInput) renderSugg(r.results, q); } catch (e) { /* sem sugestões */ }
+    try { const r = await api('GET', '/api/clients/search?q=' + encodeURIComponent(q) + '&date=' + ($('#f-date').value || opDay)); if (seq === suggSeq && document.activeElement === clientInput) renderSugg(r.results, q); } catch (e) { /* sem sugestões */ }
   }, 150);
 });
 clientInput.addEventListener('keydown', e => {
@@ -521,19 +569,255 @@ clientInput.addEventListener('keydown', e => {
 });
 clientInput.addEventListener('blur', () => setTimeout(closeSugg, 150));
 
+/* ---------------- dia em operação ---------------- */
+function setOpDay(day) {
+  if (!day || day === opDay) return;
+  opDay = day; $('#opday').value = day;
+  if (!editingDelivery) $('#f-date').value = day;
+  routes = {}; drawRoutes(); fitted = false; lastDelKey = '';
+  if (selectedTab === 'p-week') wkStart = monday(day);
+  render(); loadRoutes();
+  if (selectedTab === 'p-cmap') loadClientMap();
+}
+$('#opday').addEventListener('change', e => { if (e.target.value) setOpDay(e.target.value); });
+$('#day-prev').addEventListener('click', () => setOpDay(addDays(opDay, -1)));
+$('#day-next').addEventListener('click', () => setOpDay(addDays(opDay, 1)));
+$('#day-today').addEventListener('click', () => setOpDay(S.today));
+/* Aviso de entregas abertas de dias que já passaram (esquecidas sem fechar o dia). */
+function renderLate() {
+  const late = S.deliveries.filter(d => isOpen(d) && d.date < S.today), b = $('#late');
+  b.hidden = !late.length;
+  if (!late.length) return;
+  const first = late.reduce((m, d) => (d.date < m ? d.date : m), late[0].date);
+  b.textContent = late.length + ' entrega(s) ainda aberta(s) de dias anteriores · ver ' + dayLabel(first);
+  b.onclick = () => setOpDay(first);
+}
+
+/* ---------------- semana: distribuir as entregas pelos dias ---------------- */
+const monday = s => addDays(s, -((new Date(s + 'T12:00:00Z').getUTCDay() + 6) % 7));
+let wkStart = '', wkSel = new Set(), wkCache = { key: '', list: null }, wkOpen = new Map();
+async function weekDeliveries() {
+  const end = addDays(wkStart, 6);
+  if (wkStart >= S.stateFrom) return S.deliveries.filter(d => d.date >= wkStart && d.date <= end);
+  /* Semanas antigas não vêm em tempo real: busca uma vez no servidor. */
+  const key = wkStart;
+  if (wkCache.key !== key) { wkCache = { key, list: null }; try { wkCache.list = (await api('GET', '/api/deliveries?from=' + wkStart + '&to=' + end)).deliveries; } catch (e) { toast(e.message); wkCache.list = []; } }
+  return wkCache.list || [];
+}
+function weekRow(d) {
+  const open = isOpen(d), v = S.vehicles.find(x => x.id === d.vehicleId);
+  const date = h('input', { type: 'date', value: d.date, 'aria-label': 'Dia da entrega de ' + d.client, disabled: !open, title: open ? 'Mudar o dia da entrega' : 'Entrega concluída: o dia não muda',
+    onchange: async e => { const to = e.target.value; if (!to) return; try { await api('PATCH', '/api/deliveries/' + d.id, { date: to }); toast(d.client + ' passou para ' + dayLabel(to) + '.'); } catch (x) { e.target.value = d.date; toast(x.message); } } });
+  return h('div', { class: 'wrow' + (open ? '' : ' closed') },
+    open ? h('input', { type: 'checkbox', 'aria-label': 'Selecionar ' + d.client, checked: wkSel.has(d.id), onchange: e => { if (e.target.checked) wkSel.add(d.id); else wkSel.delete(d.id); renderMoveBar(); } }) : h('span'),
+    h('div', {}, h('div', { class: 'who' }, d.code ? h('span', { class: 'code' }, d.code) : null, d.client),
+      h('div', { class: 'chips' }, h('span', { class: 'chip', style: v ? 'color:' + colorOf(v.id) + ';border-color:currentColor' : '' }, v ? v.name : 'Sem veículo'), statusChip(d), d.priority === 'alta' && open ? h('span', { class: 'chip alta' }, 'Alta') : null)),
+    date);
+}
+async function renderWeek() {
+  if (selectedTab !== 'p-week' || !wkStart) return;
+  const start = wkStart, list = await weekDeliveries();
+  if (start !== wkStart) return;
+  const end = addDays(start, 6);
+  $('#wk-title').textContent = 'Semana de ' + fmtDay(start) + ' a ' + fmtDay(end);
+  const box = $('#wk-days'), parts = [];
+  const openIds = new Set(); // seleção só de entregas abertas e visíveis
+  if (S.today >= start && S.today <= end) {
+    const late = S.deliveries.filter(d => isOpen(d) && d.date < S.today);
+    if (late.length) parts.push(dayBlock('late', 'Abertas de dias anteriores', late, openIds));
+  }
+  for (let i = 0; i < 7; i++) { const day = addDays(start, i); parts.push(dayBlock(day, dayLabel(day), list.filter(d => d.date === day), openIds)); }
+  for (const id of [...wkSel]) if (!openIds.has(id)) wkSel.delete(id);
+  box.replaceChildren(...parts);
+  renderMoveBar();
+}
+function dayBlock(day, title, ds, openIds) {
+  ds = ds.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || String(a.vehicleId || '~').localeCompare(String(b.vehicleId || '~')) || a.order - b.order);
+  ds.filter(isOpen).forEach(d => openIds.add(d.id));
+  const ok = ds.filter(d => d.status === 'entregue').length, nok = ds.filter(d => d.status === 'nao_entregue').length, pend = ds.length - ok - nok;
+  const isOpenNow = wkOpen.has(day) ? wkOpen.get(day) : ds.length > 0 && ds.length <= 40;
+  const det = h('details', { class: 'wday' + (day === S.today ? ' today' : ''), open: isOpenNow, ontoggle: e => wkOpen.set(day, e.target.open) },
+    h('summary', {}, h('span', { class: 'wtitle' }, title),
+      h('span', { class: 'meta' }, ds.length ? ds.length + ' planejada' + (ds.length > 1 ? 's' : '') + (ok ? ' · ' + ok + ' entregue' + (ok > 1 ? 's' : '') : '') + (nok ? ' · ' + nok + ' não entregue' + (nok > 1 ? 's' : '') : '') + (pend && (ok || nok) ? ' · ' + pend + ' pendente' + (pend > 1 ? 's' : '') : '') : 'nenhuma entrega')),
+    day !== 'late' ? h('div', { class: 'inline' }, h('button', { class: 'btn small', type: 'button', onclick: () => { setOpDay(day); selectTab('p-del'); } }, 'Abrir este dia no mapa'),
+      ds.some(isOpen) ? h('button', { class: 'btn small', type: 'button', onclick: () => { ds.filter(isOpen).forEach(d => wkSel.add(d.id)); renderWeek(); } }, 'Selecionar pendentes') : null) : null,
+    ds.map(weekRow));
+  return det;
+}
+function renderMoveBar() {
+  const n = wkSel.size;
+  $('#wk-movebar').hidden = !n;
+  $('#wk-selcount').textContent = n + ' entrega(s) selecionada(s). Mover para:';
+  if (n && !$('#wk-to').value) $('#wk-to').value = opDay;
+}
+$('#wk-prev').addEventListener('click', () => { wkStart = addDays(wkStart, -7); renderWeek(); });
+$('#wk-next').addEventListener('click', () => { wkStart = addDays(wkStart, 7); renderWeek(); });
+$('#wk-clearsel').addEventListener('click', () => { wkSel.clear(); renderWeek(); });
+$('#wk-move').addEventListener('click', async () => {
+  const to = $('#wk-to').value;
+  if (!to) return toast('Escolha o dia.');
+  try {
+    const r = await api('POST', '/api/deliveries/move', { ids: [...wkSel], date: to });
+    wkSel.clear(); wkCache.key = '';
+    toast(r.moved + ' entrega(s) movida(s) para ' + dayLabel(to) + '.' + (r.skipped.length ? ' Não movidas: ' + r.skipped.slice(0, 3).join(', ') + (r.skipped.length > 3 ? '…' : '') : ''));
+  } catch (e) { toast(e.message); }
+});
+
+/* ---------------- planejado x realizado ---------------- */
+let resRange = null, resTimer = null, resSeq = 0;
+function setRange(kind) {
+  const t = opDay || S.today;
+  if (kind === 'day') resRange = { from: t, to: t };
+  else if (kind === 'week') resRange = { from: monday(t), to: addDays(monday(t), 6) };
+  else resRange = { from: addDays(S.today, -29), to: S.today };
+  $('#r-from').value = resRange.from; $('#r-to').value = resRange.to;
+  loadReport();
+}
+document.querySelectorAll('[data-range]').forEach(b => b.addEventListener('click', () => setRange(b.dataset.range)));
+['#r-from', '#r-to'].forEach(id => $(id).addEventListener('change', () => {
+  const f = $('#r-from').value, t = $('#r-to').value;
+  if (f && t && f <= t) { resRange = { from: f, to: t }; loadReport(); }
+}));
+async function loadReport() {
+  if (!resRange) return;
+  const seq = ++resSeq;
+  try { const r = await api('GET', '/api/report?from=' + resRange.from + '&to=' + resRange.to); if (seq === resSeq) renderReport(r); }
+  catch (e) { toast(e.message); }
+}
+const pct = (a, b) => (b ? Math.round(a / b * 100) : 0);
+function renderReport(r) {
+  const t = r.total;
+  const card = (label, value, sub, cls) => h('div', { class: 'stat' + (cls ? ' ' + cls : '') }, h('span', { class: 'lbl' }, label), h('b', {}, value), sub ? h('small', {}, sub) : null);
+  $('#r-cards').replaceChildren(
+    card('Planejadas', String(t.planned), r.from === r.to ? dayLabel(r.from) : fmtDay(r.from) + ' a ' + fmtDay(r.to)),
+    card('Entregues', String(t.delivered), pct(t.delivered, t.planned) + '% do planejado', 'ok'),
+    card('Não entregues', String(t.failed), pct(t.failed, t.planned) + '% do planejado', 'warn'),
+    card('Pendentes', String(t.open), 'ainda abertas'),
+    card('Realizado', t.planned ? pct(t.delivered, t.planned) + '%' : '–', 'entregues ÷ planejadas', 'hero'));
+  /* Barras por dia: entregue | pendente | não entregue (verde e âmbar nunca lado a lado; não entregue com listras). */
+  const seg = [['delivered', 'Entregues', 'ok'], ['open', 'Pendentes', 'pend'], ['failed', 'Não entregues', 'fail']];
+  $('#r-legend').replaceChildren(...seg.map(([, label, cls]) => h('span', {}, h('i', { class: 'sw ' + cls }), label)));
+  const max = Math.max(1, ...r.days.map(d => d.planned));
+  const days = r.days.length > 31 ? r.days.filter(d => d.planned) : r.days;
+  $('#r-chart').replaceChildren(...(days.length ? days.map(d => h('div', { class: 'pvrow', title: dayLabel(d.date) + ': ' + d.planned + ' planejadas, ' + d.delivered + ' entregues, ' + d.failed + ' não entregues, ' + d.open + ' pendentes' },
+    h('span', { class: 'pvday' }, wdName(d.date) + ' ' + fmtDay(d.date)),
+    h('div', { class: 'pvbar' }, h('div', { class: 'pvfill', style: 'width:' + (d.planned / max * 100) + '%' },
+      ...seg.filter(([k]) => d[k]).map(([k, label, cls]) => h('i', { class: cls, style: 'flex:' + d[k], title: label + ': ' + d[k] })))),
+    h('span', { class: 'pvval' }, d.planned ? d.delivered + '/' + d.planned + ' · ' + pct(d.delivered, d.planned) + '%' : '–'))) : [h('p', { class: 'hint' }, 'Nenhuma entrega no período.')]));
+  const row = (cells, head) => h('tr', {}, ...cells.map((c, i) => h(head ? 'th' : 'td', { class: i ? 'n' : '' }, c)));
+  const cols = ['Plan.', 'Entreg.', 'Não entr.', 'Pend.', '%'];
+  const vals = x => [x.planned, x.delivered, x.failed, x.open, x.planned ? pct(x.delivered, x.planned) + '%' : '–'];
+  $('#r-daytable').replaceChildren(row(['Dia', ...cols], true), ...r.days.filter(d => d.planned).map(d => row([dayLabel(d.date), ...vals(d)])), row(['Total', ...vals(t)]));
+  $('#r-vehtable').replaceChildren(row(['Veículo', ...cols], true), ...(r.vehicles.length ? r.vehicles.map(v => row([v.name, ...vals(v)])) : [h('tr', {}, h('td', { colspan: 6, class: 'hint' }, 'Nenhuma entrega no período.'))]));
+  $('#r-reasoncard').hidden = !r.reasons.length;
+  $('#r-reasons').replaceChildren(row(['Motivo', 'Entregas'], true), ...r.reasons.map(x => row([x.reason, x.count])));
+}
+
+/* ---------------- mapa de clientes ---------------- */
+const gClients = L.layerGroup(), clientCanvas = L.canvas({ padding: 0.5 });
+let cmData = null, cmMarkers = new Map(), cmSeq = 0, cmTimer = null;
+async function loadClientMap() {
+  const seq = ++cmSeq;
+  $('#cm-count').textContent = 'Carregando clientes…';
+  try { const r = await api('GET', '/api/clients/map?date=' + opDay); if (seq !== cmSeq) return; cmData = r; fillCmFilters(); drawClients(true); }
+  catch (e) { $('#cm-count').textContent = e.message; }
+}
+const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y, 'pt-BR'));
+function setOpts(sel, values, all) {
+  const cur = sel.value;
+  sel.replaceChildren(h('option', { value: '' }, all), ...values.map(v => h('option', { value: v }, v)));
+  sel.value = values.includes(cur) ? cur : '';
+}
+function fillCmFilters() {
+  const cs = cmData.clients, uf = $('#cm-uf').value;
+  setOpts($('#cm-uf'), uniq(cs.map(c => c.uf)), 'Todos');
+  const byUf = cs.filter(c => !$('#cm-uf').value || c.uf === $('#cm-uf').value);
+  setOpts($('#cm-city'), uniq(byUf.map(c => c.city)), 'Todas');
+  const byCity = byUf.filter(c => !$('#cm-city').value || c.city === $('#cm-city').value);
+  setOpts($('#cm-bairro'), uniq(byCity.map(c => c.bairro)), 'Todos');
+  return uf;
+}
+const normTxt = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+function cmFiltered() {
+  const q = normTxt($('#cm-q').value.trim()), uf = $('#cm-uf').value, city = $('#cm-city').value, bairro = $('#cm-bairro').value, onlyDay = $('#cm-day').checked;
+  return cmData.clients.filter(c => (!uf || c.uf === uf) && (!city || c.city === city) && (!bairro || c.bairro === bairro) && (!onlyDay || c.inDay) &&
+    (!q || normTxt(c.code + ' ' + c.name + ' ' + c.address).includes(q)));
+}
+function clientPopup(c) {
+  const add = !c.inDay ? h('button', { class: 'btn small primary', type: 'button', onclick: async e => {
+    e.target.disabled = true;
+    try {
+      await api('POST', '/api/deliveries', { clientId: c.id, client: c.name, address: c.address, notes: c.notes, date: opDay });
+      c.inDay = true; toast(c.name + ' incluído nas entregas de ' + dayLabel(opDay) + '. Use "Otimizar rotas" ou escolha o veículo na aba Entregas.');
+      drawClients(false); map.closePopup();
+    } catch (x) { toast(x.message); e.target.disabled = false; }
+  } }, 'Incluir nas entregas de ' + fmtDay(opDay)) : h('span', { class: 'chip next' }, 'Já nas entregas de ' + fmtDay(opDay));
+  return h('div', { class: 'cpop' },
+    h('b', {}, c.code ? h('span', { class: 'code' }, c.code) : null, c.name), h('div', {}, c.address),
+    c.phone ? h('div', {}, 'Telefone: ', ...c.phone.split(/[\/,;]/).map(p => p.trim()).filter(Boolean).flatMap((p, i) => [i ? ' · ' : '', h('a', { href: 'tel:' + p.replace(/[^\d+]/g, '') }, p)])) : null,
+    c.notes ? h('div', { class: 'hint' }, 'Obs.: ' + c.notes) : null,
+    c.approx ? h('div', { class: 'hint warn' }, 'Posição aproximada (número não encontrado no mapa).') : null,
+    add);
+}
+function drawClients(fit) {
+  if (!cmData) return;
+  const list = cmFiltered();
+  gClients.clearLayers(); cmMarkers.clear();
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#1456d6';
+  for (const c of list) {
+    const m = L.circleMarker([c.lat, c.lng], { renderer: clientCanvas, radius: c.inDay ? 8 : 6, color: '#fff', weight: 2, fillColor: c.inDay ? accent : '#455a64', fillOpacity: 0.95 })
+      .bindTooltip(c.name).bindPopup(() => clientPopup(c));
+    m.addTo(gClients); cmMarkers.set(c.id, m);
+  }
+  if (fit && list.length) map.fitBounds(L.latLngBounds(list.map(c => [c.lat, c.lng])).pad(0.1), { maxZoom: 15 });
+  const inDay = list.filter(c => c.inDay).length;
+  $('#cm-count').textContent = list.length + ' de ' + cmData.clients.length + ' clientes localizados no mapa' + (inDay ? ' · ' + inDay + ' nas entregas de ' + fmtDay(opDay) + ' (pontos maiores, em azul)' : '') +
+    (cmData.unlocated ? ' · ' + cmData.unlocated + ' sem localização (corrija na aba Clientes)' : '') + '.';
+  const box = $('#cm-list'), shown = list.slice().sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')).slice(0, 200);
+  box.replaceChildren(...shown.map(c => h('div', { class: 'row', style: '--vc:' + (c.inDay ? accent : '#455a64'), onclick: () => { const m = cmMarkers.get(c.id); if (m) { map.flyTo(m.getLatLng(), Math.max(map.getZoom(), 16), { duration: 0.6 }); m.openPopup(); } } },
+    h('span', { class: 'num' }, c.inDay ? '★' : '·'),
+    h('div', {}, h('div', { class: 'who' }, c.code ? h('span', { class: 'code' }, c.code) : null, c.name), h('div', { class: 'addr' }, c.address),
+      c.phone ? h('div', { class: 'hint' }, c.phone) : null), h('span'))),
+    list.length > shown.length ? h('p', { class: 'hint' }, 'Mostrando 200 de ' + list.length + '. Use os filtros para achar um cliente.') : null);
+}
+$('#cm-q').addEventListener('input', () => { clearTimeout(cmTimer); cmTimer = setTimeout(() => drawClients(false), 200); });
+['#cm-uf', '#cm-city', '#cm-bairro'].forEach(id => $(id).addEventListener('change', () => { fillCmFilters(); drawClients(true); }));
+$('#cm-day').addEventListener('change', () => drawClients(true));
+/* Mapa de clientes e mapa de entregas usam o mesmo mapa: troca as camadas. */
+function showClientLayer(on) {
+  for (const g of [gRoutes, gDel, gVeh]) { if (on) map.removeLayer(g); else if (!map.hasLayer(g)) g.addTo(map); }
+  if (on) gClients.addTo(map); else { map.removeLayer(gClients); fitted = false; fitAll(); }
+}
+
 /* ---------------- abas, atualização e conexão ---------------- */
-const TABS = [['t-del', 'p-del'], ['t-imp', 'p-imp'], ['t-veh', 'p-veh']];
-TABS.forEach(([t, p]) => $('#' + t).addEventListener('click', () => TABS.forEach(([t2, p2]) => { $('#' + t2).setAttribute('aria-selected', String(t2 === t)); $('#' + p2).hidden = p2 !== p; })));
-function render() { renderKpis(); renderSummary(); renderMap(); renderList(); renderFleet(); renderSettings(); renderRegistry(); renderGeoProgress(); checkFailed(); renderVehSelect(); }
+const TABS = [['t-del', 'p-del'], ['t-week', 'p-week'], ['t-res', 'p-res'], ['t-imp', 'p-imp'], ['t-cmap', 'p-cmap'], ['t-veh', 'p-veh']];
+let selectedTab = 'p-del';
+function selectTab(p) {
+  const prev = selectedTab;
+  selectedTab = p;
+  TABS.forEach(([t2, p2]) => { $('#' + t2).setAttribute('aria-selected', String(p2 === p)); $('#' + p2).hidden = p2 !== p; });
+  if (p === 'p-cmap' && prev !== 'p-cmap') { showClientLayer(true); loadClientMap(); }
+  if (prev === 'p-cmap' && p !== 'p-cmap') showClientLayer(false);
+  if (p === 'p-week') { if (!wkStart) wkStart = monday(opDay); renderWeek(); }
+  if (p === 'p-res') { if (!resRange) setRange('week'); else loadReport(); }
+}
+TABS.forEach(([t, p]) => $('#' + t).addEventListener('click', () => selectTab(p)));
+function render() {
+  renderKpis(); renderSummary(); renderMap(); renderList(); renderFleet(); renderSettings(); renderRegistry(); renderGeoProgress(); checkFailed(); renderVehSelect(); renderLate();
+  renderWeek();
+  if (selectedTab === 'p-res') { clearTimeout(resTimer); resTimer = setTimeout(loadReport, 800); }
+}
 function setConn(s, t) { $('#conn').dataset.s = s; $('#connt').textContent = t; }
 const es = new EventSource('/api/events');
 es.addEventListener('state', e => {
+  const prevToday = S.today;
   S = JSON.parse(e.data); gotState = true;
+  /* Primeiro estado, ou virou o dia e o painel estava em "hoje": acompanha a data de hoje. */
+  if (!opDay || (prevToday && prevToday !== S.today && opDay === prevToday)) { const first = !opDay; setOpDay(S.today); if (first) { resetDeliveryForm(); loadRoutes(); } }
   const w = $('#storewarn'); w.textContent = S.storageWarning || ''; w.hidden = !S.storageWarning;
   render();
 });
-es.addEventListener('routes', () => loadRoutes());
+es.addEventListener('routes', e => { let d = {}; try { d = JSON.parse(e.data); } catch (x) { /* sem dados */ } if (!d.date || d.date === opDay) loadRoutes(); });
 es.onopen = () => setConn('live', 'Ao vivo');
 es.onerror = () => setConn('err', 'Reconectando…');
-loadRoutes();
 setInterval(() => { if (gotState) { updateVehicleMarkers(); renderFleet(); } }, 30000);
