@@ -348,7 +348,7 @@ async function runGeo(id, force) {
     console.error('Busca de endereço da entrega falhou: ' + e.message);
     Object.assign(d, { geoStatus: 'falhou', geoError: 'Serviço de busca indisponível. Tente de novo.' });
   }
-  if (d.byDriver && d.vehicleId) scheduleRoute(d.vehicleId);
+  if (d.vehicleId && d.status === 'pendente') scheduleRoute(d.vehicleId);
   changed();
 }
 
@@ -357,7 +357,7 @@ function applyClientGeo(c) {
     if (d.clientId !== c.id || d.status !== 'pendente' || d.geoStatus === 'ok') continue;
     if (c.geoStatus === 'ok') Object.assign(d, { lat: c.lat, lng: c.lng, label: c.label, approx: c.approx, geoStatus: 'ok', geoError: '' });
     else if (c.geoStatus === 'falhou') Object.assign(d, { geoStatus: 'falhou', geoError: c.geoError });
-    if (d.byDriver && d.vehicleId && d.geoStatus === 'ok') scheduleRoute(d.vehicleId);
+    if (d.vehicleId && d.geoStatus === 'ok') scheduleRoute(d.vehicleId);
   }
 }
 /* ----- localização de clientes: CEP, Google (opcional) e OpenStreetMap ----- */
@@ -645,6 +645,24 @@ function renumber(vid) {
     .sort((a, b) => (a.status === b.status ? 0 : a.status === 'entregue' ? -1 : 1) || a.order - b.order)
     .forEach((d, i) => { d.order = i + 1; });
 }
+/* O painel inclui (ou move) uma entrega na rota de um veículo, no fim das paradas pendentes.
+   Se a rota foi montada pelo motorista, a parada passa a fazer parte dela. */
+function assignToVehicle(d, vid) {
+  const old = d.vehicleId && db.vehicles.some(v => v.id === d.vehicleId) ? d.vehicleId : null;
+  if (!vid) {
+    Object.assign(d, { vehicleId: null, order: 0, etaMin: null, legKm: null, byDriver: false });
+    if (old) { renumber(old); scheduleRoute(old); }
+    return;
+  }
+  if (!db.vehicles.some(v => v.id === vid)) throw new HttpError(400, 'Veículo não encontrado.');
+  if (old === vid) return;
+  if (d.status !== 'pendente') throw new HttpError(400, 'Esta entrega já foi feita.');
+  const last = db.deliveries.filter(x => x.vehicleId === vid && x !== d).reduce((t, x) => Math.max(t, x.order || 0), 0);
+  const own = driverOwned().has(vid);
+  Object.assign(d, { vehicleId: vid, order: last + 1, etaMin: null, legKm: null, byDriver: own });
+  renumber(vid); scheduleRoute(vid);
+  if (old) { renumber(old); scheduleRoute(old); }
+}
 const routeTimers = new Map(), routeBusy = new Set();
 function scheduleRoute(vid) {
   clearTimeout(routeTimers.get(vid));
@@ -785,7 +803,11 @@ async function adminApi(req, res, url, p) {
       d.clientId = c.id; d.code = c.code || '';
       if (d.geoStatus !== 'ok' && c.geoStatus === 'ok') Object.assign(d, { lat: c.lat, lng: c.lng, label: c.label, approx: c.approx, geoStatus: 'ok', geoError: '' });
     }
-    db.deliveries.push(d); changed();
+    const vid = str(b.vehicleId, 40);
+    if (vid && !db.vehicles.some(v => v.id === vid)) throw new HttpError(400, 'Veículo não encontrado.');
+    db.deliveries.push(d);
+    if (vid) assignToVehicle(d, vid);
+    changed();
     if (d.geoStatus === 'pendente') runGeo(d.id);
     return json(res, 201, d);
   }
@@ -801,7 +823,11 @@ async function adminApi(req, res, url, p) {
   if ((mm = p.match(/^\/api\/deliveries\/([a-f0-9]+)$/))) {
     const d = db.deliveries.find(x => x.id === mm[1]);
     if (!d) throw new HttpError(404, 'Entrega não encontrada.');
-    if (m === 'DELETE') { db.deliveries = db.deliveries.filter(x => x.id !== d.id); changed(); return json(res, 200, { ok: true }); }
+    if (m === 'DELETE') {
+      db.deliveries = db.deliveries.filter(x => x.id !== d.id);
+      if (d.vehicleId && db.vehicles.some(v => v.id === d.vehicleId)) { renumber(d.vehicleId); scheduleRoute(d.vehicleId); }
+      changed(); return json(res, 200, { ok: true });
+    }
     if (m === 'PATCH') {
       const b = await readBody(req);
       if (b.client !== undefined) d.client = str(b.client, 120) || d.client;
@@ -809,10 +835,15 @@ async function adminApi(req, res, url, p) {
       if (b.priority !== undefined) d.priority = b.priority === 'alta' ? 'alta' : 'normal';
       const lat = num(b.lat), lng = num(b.lng);
       if (b.address !== undefined && str(b.address, 300)) {
-        d.address = str(b.address, 300); d.vehicleId = null; d.order = 0; d.etaMin = null; d.legKm = null;
+        d.address = str(b.address, 300);
+        /* Endereço novo: sai da rota, a menos que o painel tenha escolhido o veículo (ou a rota seja do motorista). */
+        const own = d.vehicleId && driverOwned().has(d.vehicleId);
+        if (b.vehicleId === undefined && !own) assignToVehicle(d, '');
         if (validLat(lat) && validLng(lng)) { Object.assign(d, { lat, lng, label: str(b.label, 300), approx: false, geoStatus: 'ok', geoError: '' }); }
         else { Object.assign(d, { lat: null, lng: null, geoStatus: 'pendente', geoError: '' }); runGeo(d.id, true); }
+        if (d.vehicleId) scheduleRoute(d.vehicleId);
       } else if (b.retry === true && d.geoStatus === 'falhou') { d.geoStatus = 'pendente'; runGeo(d.id, true); }
+      if (b.vehicleId !== undefined) assignToVehicle(d, str(b.vehicleId, 40));
       changed(); return json(res, 200, d);
     }
   }

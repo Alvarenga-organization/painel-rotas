@@ -202,6 +202,17 @@ async function selectResult(r, btn) {
     map.fitBounds(L.latLngBounds(rt.geometry).pad(0.2));
   } catch (e) { pv.textContent = 'Não foi possível calcular a rota agora. ' + e.message; map.flyTo([r.lat, r.lng], 16); }
 }
+/* Lista de veículos do campo "Veículo" do formulário de entrega. */
+function renderVehSelect() {
+  const sel = $('#f-veh'), cur = sel.value;
+  const own = new Set(S.deliveries.filter(d => d.byDriver && d.status === 'pendente' && d.vehicleId).map(d => d.vehicleId));
+  const opts = S.vehicles.map(v => [v.id, v.name + (v.driver ? ' · ' + v.driver : '') + (own.has(v.id) ? ' (rota do motorista)' : '') + (v.active ? '' : ' (inativo)')]);
+  const key = JSON.stringify(opts);
+  if (sel.dataset.k === key) return; // não fecha a lista aberta à toa
+  sel.dataset.k = key;
+  sel.replaceChildren(h('option', { value: '' }, 'Definir no "Otimizar rotas"'), ...opts.map(([id, t]) => h('option', { value: id }, t)));
+  sel.value = S.vehicles.some(v => v.id === cur) ? cur : '';
+}
 function resetDeliveryForm() {
   editingDelivery = null; chosen = null; pickedClient = null; if (typeof closeSugg === 'function') closeSugg();
   if (pickDelivery) setPickDelivery(false);
@@ -211,6 +222,7 @@ function resetDeliveryForm() {
 function startEdit(d) {
   editingDelivery = d; chosen = null;
   $('#addbox').open = true; $('#f-client').value = d.client; $('#f-addr').value = d.address; $('#f-prio').value = d.priority; $('#f-notes').value = d.notes || '';
+  $('#f-veh').value = S.vehicles.some(v => v.id === d.vehicleId) ? d.vehicleId : '';
   $('#results').replaceChildren(); $('#preview').hidden = true; gPrev.clearLayers();
   $('#addsum').textContent = 'Corrigir entrega'; $('#btn-add').textContent = 'Salvar correção'; $('#btn-cancel').hidden = false;
   $('#f-addr').focus(); $('#addbox').scrollIntoView({ block: 'nearest' });
@@ -226,16 +238,19 @@ $('#dform').addEventListener('submit', async e => {
   const body = { client, address, priority: $('#f-prio').value, notes: $('#f-notes').value.trim() };
   if (chosen) Object.assign(body, { lat: chosen.lat, lng: chosen.lng, label: chosen.label });
   if (pickedClient && !editingDelivery) body.clientId = pickedClient.id;
+  const vid = $('#f-veh').value, vname = vid ? $('#f-veh').selectedOptions[0].textContent : '';
+  const curVid = editingDelivery && S.vehicles.some(v => v.id === editingDelivery.vehicleId) ? editingDelivery.vehicleId : '';
+  if (editingDelivery ? vid !== curVid : vid) body.vehicleId = vid;
   const b = $('#btn-add'); b.disabled = true;
   try {
     if (editingDelivery) {
       const d = editingDelivery;
       if (address === d.address && !chosen && d.geoStatus === 'ok') delete body.address;
       await api('PATCH', '/api/deliveries/' + d.id, body);
-      toast('Entrega atualizada. Gere as rotas de novo para refletir a mudança.');
+      toast(body.vehicleId ? 'Entrega movida para a rota de ' + vname + '.' : body.vehicleId === '' ? 'Entrega retirada da rota. Use "Otimizar rotas" para incluí-la.' : 'Entrega atualizada.');
     } else {
       await api('POST', '/api/deliveries', body);
-      toast(chosen ? 'Entrega adicionada. Use "Otimizar rotas" para incluí-la.' : 'Entrega adicionada. O sistema está localizando o endereço.');
+      toast(vid ? 'Entrega incluída no fim da rota de ' + vname + '.' : chosen ? 'Entrega adicionada. Use "Otimizar rotas" para incluí-la.' : 'Entrega adicionada. O sistema está localizando o endereço.');
     }
     resetDeliveryForm();
   } catch (err) { toast(err.message); } finally { b.disabled = false; }
@@ -509,7 +524,7 @@ clientInput.addEventListener('blur', () => setTimeout(closeSugg, 150));
 /* ---------------- abas, atualização e conexão ---------------- */
 const TABS = [['t-del', 'p-del'], ['t-imp', 'p-imp'], ['t-veh', 'p-veh']];
 TABS.forEach(([t, p]) => $('#' + t).addEventListener('click', () => TABS.forEach(([t2, p2]) => { $('#' + t2).setAttribute('aria-selected', String(t2 === t)); $('#' + p2).hidden = p2 !== p; })));
-function render() { renderKpis(); renderSummary(); renderMap(); renderList(); renderFleet(); renderSettings(); renderRegistry(); renderGeoProgress(); checkFailed(); }
+function render() { renderKpis(); renderSummary(); renderMap(); renderList(); renderFleet(); renderSettings(); renderRegistry(); renderGeoProgress(); checkFailed(); renderVehSelect(); }
 function setConn(s, t) { $('#conn').dataset.s = s; $('#connt').textContent = t; }
 const es = new EventSource('/api/events');
 es.addEventListener('state', e => {

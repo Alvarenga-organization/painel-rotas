@@ -303,6 +303,27 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
     st = (await call('GET', '/api/state')).body; assert.ok(st.deliveries.filter(d => d.vehicleId === v1.id && d.status === 'pendente').every(d => d.byDriver));
     r = await call('POST', '/api/optimize'); assert.strictEqual(r.body.vehicles, 1); ok('rota otimizada pelo motorista fica com ele');
     assert.strictEqual((await call('POST', '/api/driver/' + v2.token + '/optimize', {}, {})).status, 200); ok('outro motorista também otimiza a própria rota');
+    // painel inclui entrega na rota montada pelo motorista
+    assert.strictEqual((await call('POST', '/api/deliveries', { client: 'Do Painel', address: 'Rua Theta 5, Centro', vehicleId: 'f'.repeat(24) })).status, 400);
+    r = await call('POST', '/api/deliveries', { client: 'Do Painel', address: 'Rua Theta 5, Centro', lat: -19.95, lng: -44.05, vehicleId: v1.id });
+    assert.strictEqual(r.status, 201, JSON.stringify(r.body)); const painelId = r.body.id;
+    me = (await dv('')).body; myPend = me.stops.filter(s => s.status === 'pendente');
+    assert.strictEqual(myPend[myPend.length - 1].id, painelId); assert.ok(!myPend[myPend.length - 1].canRemove);
+    assert.deepStrictEqual(me.stops.map(s => s.order), me.stops.map((_, i) => i + 1));
+    st = (await call('GET', '/api/state')).body; assert.ok(st.deliveries.find(d => d.id === painelId).byDriver);
+    await wait(600); rts = (await call('GET', '/api/routes')).body; assert.ok(rts[v1.id] && rts[v1.id].geometry.length >= 2);
+    await call('POST', '/api/optimize'); // os dois veículos estão com rota do motorista: não muda nada
+    assert.strictEqual((await call('GET', '/api/state')).body.deliveries.find(d => d.id === painelId).vehicleId, v1.id); ok('painel inclui entrega no fim da rota montada pelo motorista');
+    r = await call('POST', '/api/deliveries', { client: 'Sem Geo Ainda', address: 'Rua Iota 6, Centro', vehicleId: v1.id }); assert.strictEqual(r.status, 201);
+    const semGeo = r.body.id;
+    for (let i = 0; i < 40; i++) { const s = (await dv('')).body.stops.find(x => x.id === semGeo); if (s && s.geoStatus === 'ok') break; await wait(100); }
+    assert.strictEqual((await dv('')).body.stops.find(x => x.id === semGeo).geoStatus, 'ok'); ok('entrega do painel sem coordenadas entra na rota e é localizada');
+    assert.strictEqual((await call('PATCH', '/api/deliveries/' + semGeo, { vehicleId: v2.id })).status, 200);
+    assert.ok(!(await dv('')).body.stops.some(s => s.id === semGeo));
+    assert.ok((await call('GET', '/api/driver/' + v2.token, null, {})).body.stops.some(s => s.id === semGeo)); ok('painel move entrega para a rota de outro veículo');
+    assert.strictEqual((await call('PATCH', '/api/deliveries/' + semGeo, { vehicleId: '' })).status, 200);
+    assert.ok(!(await call('GET', '/api/driver/' + v2.token, null, {})).body.stops.some(s => s.id === semGeo)); ok('painel retira entrega da rota');
+    assert.strictEqual((await call('DELETE', '/api/deliveries/' + painelId)).status, 200);
     assert.ok((await dv('order', { items: [] })).status >= 400); ok('lançamento de pedidos foi removido');
     assert.strictEqual((await dv('stop-remove', { id: avulso })).status, 200);
     assert.ok(!(await dv('')).body.stops.some(s => s.id === avulso)); ok('motorista retira parada que incluiu');

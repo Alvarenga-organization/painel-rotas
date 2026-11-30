@@ -100,6 +100,8 @@ No link pessoal, o motorista pode:
 
 A rota é traçada pelas ruas e aparece na hora no mapa do painel, marcada como "Rota montada pelo motorista". **"Otimizar rotas" do painel não mexe nela** enquanto houver paradas pendentes que ele incluiu, reordenou ou otimizou; os outros veículos são otimizados normalmente.
 
+**Incluir uma entrega na rota de um veículo pelo painel:** no formulário de entrega, escolha o **Veículo**. A entrega entra no fim das paradas pendentes dele, inclusive na rota montada pelo motorista, e aparece na hora no celular. O motorista não pode retirar essa parada. Para mudar a entrega de veículo ou tirá-la da rota, clique no lápis (✎) da entrega e troque o veículo.
+
 ## Mais precisão nos endereços (opcional): Google
 A busca gratuita (OpenStreetMap) erra ou não conhece algumas ruas e números do Brasil. Para melhorar muito a precisão, crie uma chave da API "Geocoding" no Google Cloud e informe na variável `GOOGLE_MAPS_KEY`. O sistema passa a usar o Google para localizar os clientes (com CEP e número) e continua guardando o resultado para não pagar duas vezes. Confira o preço e a cota gratuita atuais no site do Google antes de ativar; a conta exige cartão.
 
