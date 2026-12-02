@@ -29,6 +29,21 @@ const GEO_RETRIES = envNum('GEO_RETRIES', 2);              // novas tentativas i
 const GEO_RETRY_MS = envNum('GEO_RETRY_MS', 5000);         // espera base entre elas (x3 em caso de 429)
 const GEO_REQUEUE_TRIES = envNum('GEO_REQUEUE_TRIES', 3);  // rodadas por cliente antes de marcar "indisponível"
 const GEO_REQUEUE_MS = envNum('GEO_REQUEUE_MS', 120000);   // espera antes de cada nova rodada (2, 4 min...)
+/* TomTom (opcional, gratuito sem cartão): localiza clientes com mais precisão que o OpenStreetMap. */
+const TOMTOM_KEY = process.env.TOMTOM_API_KEY || '';
+const TOMTOM_URL = (process.env.TOMTOM_URL || 'https://api.tomtom.com').replace(/\/$/, '');
+const TOMTOM_DAILY = envNum('TOMTOM_DAILY_LIMIT', 2000);   // abaixo da cota gratuita diária; passou disso, usa o OpenStreetMap
+const TOMTOM_GAP_MS = envNum('TOMTOM_GAP_MS', 250);        // no máximo 4 consultas por segundo
+/* OpenRouteService (opcional, gratuito sem cartão): divide e ordena as entregas pelas ruas de verdade. */
+const ORS_KEY = process.env.ORS_API_KEY || '';
+const ORS_URL = (process.env.ORS_URL || 'https://api.openrouteservice.org').replace(/\/$/, '');
+const ORS_DAILY = envNum('ORS_DAILY_LIMIT', 400);          // otimizações por dia (a cota gratuita é maior)
+/* Posição do cliente aprendida no "Entreguei" do motorista */
+const FIX_MAX_AGE_MS = 3 * 60000;  // GPS enviado há no máximo 3 minutos
+const FIX_MAX_ACC_M = 60;          // precisão do GPS do celular de até 60 m
+const FIX_AGREE_KM = 0.04;         // duas entregas em dias diferentes a menos de 40 m uma da outra
+const FIX_DEPOT_KM = 0.15;         // "Entreguei" tocado no depósito não conta
+const FIX_MAX_JUMP_KM = 3;         // nem a mais de 3 km da posição atual do cliente
 const SERVICE_MIN = 4;
 const SPEED_KMH = 30;
 const DETOUR = 1.3;
@@ -438,6 +453,50 @@ async function googleGeocode(address, components) {
   return { lat: loc.lat, lng: loc.lng, label: x.formatted_address, city, uf: (comp('administrative_area_level_1') || {}).short_name || '',
     approx: !!x.partial_match || !['ROOFTOP', 'RANGE_INTERPOLATED'].includes(x.geometry.location_type) };
 }
+/* Contador diário de consultas aos serviços com cota gratuita (zera à meia-noite e quando o app reinicia). */
+const usage = { day: '', tomtom: 0, ors: 0 };
+function useQuota(svc, limit) {
+  const d = today();
+  if (usage.day !== d) Object.assign(usage, { day: d, tomtom: 0, ors: 0 });
+  if (usage[svc] >= limit) return false;
+  usage[svc]++; return true;
+}
+let lastTomtom = 0;
+async function tomtomGeocode(query) {
+  const gap = TOMTOM_GAP_MS - (Date.now() - lastTomtom);
+  if (gap > 0) await sleep(gap);
+  lastTomtom = Date.now();
+  const u = new URL(TOMTOM_URL + '/search/2/geocode/' + encodeURIComponent(query) + '.json');
+  u.searchParams.set('key', TOMTOM_KEY); u.searchParams.set('countrySet', 'BR'); u.searchParams.set('language', 'pt-BR'); u.searchParams.set('limit', '5');
+  const r = await fetch(u, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000) });
+  if (r.status === 401 || r.status === 403) throw new Error('tomtom chave ' + r.status);
+  if (!r.ok) throw new Error('tomtom http ' + r.status);
+  const j = await r.json();
+  return (j.results || []).map(x => {
+    const a = x.address || {}, pos = x.position || {};
+    return { lat: Number(pos.lat), lng: Number(pos.lon), label: a.freeformAddress || query, type: x.type || '', city: a.municipality || '',
+      uf: String(a.countrySubdivisionCode || '').replace(/^BR-/, '').toUpperCase(), state: a.countrySubdivisionName || a.countrySubdivision || '',
+      postcode: String(a.extendedPostalCode || a.postalCode || ''), number: String(a.streetNumber || ''), score: Number((x.matchConfidence && x.matchConfidence.score) || 0) };
+  }).filter(x => validLat(x.lat) && validLng(x.lng));
+}
+/* Só aceita endereço (não bairro, cidade ou ponto comercial) no estado, na cidade e na região de CEP certos. */
+const TOMTOM_TYPES = ['Point Address', 'Address Range', 'Street', 'Cross Street'];
+function pickTomtom(res, ctx) {
+  let best = null, bs = -Infinity;
+  for (const r of res) {
+    if (!TOMTOM_TYPES.includes(r.type)) continue;
+    const sameUf = r.uf === ctx.uf || r.state.toUpperCase() === ctx.uf || (ctx.stateName && norm(r.state) === norm(ctx.stateName));
+    if (ctx.uf && (r.uf || r.state) && !sameUf) continue;
+    if (ctx.city && r.city && norm(r.city) !== norm(ctx.city)) continue;
+    const pc = r.postcode.replace(/\D/g, '');
+    if (ctx.prefix && pc.length >= 3 && pc.slice(0, 3) !== ctx.prefix.slice(0, 3)) continue;
+    let s = r.score + (r.type === 'Point Address' ? 3 : r.type === 'Address Range' ? 2 : 0);
+    if (ctx.number && r.number === ctx.number) s += 2;
+    if (ctx.prefix && pc.startsWith(ctx.prefix)) s += 1;
+    if (s > bs) { bs = s; best = r; }
+  }
+  return best;
+}
 async function geocodeClient(c) {
   const cep = c.cep || '';
   const info = cep.length === 8 ? await lookupCep(cep) : null;
@@ -453,6 +512,17 @@ async function geocodeClient(c) {
     if (street && number) tries.push({ a: [street, bairro, city, uf].filter(Boolean).join(', ') + ', Brasil', approx: true });
     for (const t of tries) { const g = await googleGeocode(t.a, comp); if (g) return out(g, t.approx || g.approx, 'google'); }
     return null;
+  }
+  /* TomTom: só o número exato da casa ("Point Address") conta como posição certa; o resto fica "aproximado" para revisar. */
+  if (TOMTOM_KEY && (street || cep.length === 8) && useQuota('tomtom', TOMTOM_DAILY)) {
+    const q = [street && (number ? street + ', ' + number : street), bairro, city && (city + (uf ? ' - ' + uf : '')), cep.length === 8 ? Clean.fmtCep(cep) : '', 'Brasil'].filter(Boolean).join(', ');
+    try {
+      const best = pickTomtom(await tomtomGeocode(q), { uf, stateName, city, number, prefix: cep.length >= 5 ? cep.slice(0, 5) : '' });
+      if (best) return out({ lat: best.lat, lng: best.lng, label: best.label, city: best.city, uf: best.uf }, !(best.type === 'Point Address' && (!number || best.number === number)), 'tomtom');
+    } catch (e) {
+      if (/tomtom chave/.test(e.message)) throw e;
+      console.error('TomTom falhou, usando o OpenStreetMap: ' + e.message);
+    }
   }
   if (street) {
     const ctx = { stateName, city, bairro, strict: true, prefix: cep.length >= 5 ? cep.slice(0, 5) : '' };
@@ -488,7 +558,8 @@ async function runGeoClient(id) {
     else Object.assign(c, { geoStatus: 'falhou', geoError: 'Endereço não encontrado no mapa' });
     c.geoTries = 0;
   } catch (e) {
-    const keyDenied = GOOGLE_KEY && /REQUEST_DENIED|google http 4/.test(e.message);
+    const tomtomDenied = /tomtom chave/.test(e.message);
+    const keyDenied = (GOOGLE_KEY && /REQUEST_DENIED|google http 4/.test(e.message)) || tomtomDenied;
     console.error('Busca do cliente ' + (c.code || c.name) + ' falhou: ' + e.message);
     c.geoTries = (c.geoTries || 0) + 1;
     if (!keyDenied && c.geoTries < GEO_REQUEUE_TRIES) {
@@ -499,7 +570,7 @@ async function runGeoClient(id) {
       changed(); return;
     }
     c.geoTries = 0;
-    Object.assign(c, { geoStatus: 'falhou', geoError: keyDenied ? 'Chave do Google recusada. Confira a chave e se a Geocoding API está ativada.' : 'Serviço de busca indisponível. Tente de novo.' });
+    Object.assign(c, { geoStatus: 'falhou', geoError: tomtomDenied ? 'Chave do TomTom recusada. Confira a variável TOMTOM_API_KEY.' : keyDenied ? 'Chave do Google recusada. Confira a chave e se a Geocoding API está ativada.' : 'Serviço de busca indisponível. Tente de novo.' });
   }
   applyClientGeo(c); changed();
 }
@@ -616,6 +687,32 @@ function baselineKm(depot, vehs, stops) {
   stops.slice().sort((a, b) => a.createdAt - b.createdAt).forEach((s, i) => groups[i % vehs.length].push(s));
   return groups.reduce((t, g) => t + (g.length ? pathKm(depot, g, depot) : 0), 0);
 }
+/* OpenRouteService (VROOM): divide as entregas entre os veículos e ordena pelas ruas de verdade.
+   Cada veículo leva no máximo a sua parte das entregas, para a divisão continuar equilibrada como no cálculo local. */
+async function orsPlan(depot, vehs, stops, starts) {
+  if (!useQuota('ors', ORS_DAILY)) throw new Error('limite diário de otimizações atingido');
+  const cap = Math.ceil(stops.length / vehs.length);
+  const body = {
+    jobs: stops.map((s, i) => ({ id: i + 1, location: [s.lng, s.lat], service: SERVICE_MIN * 60, delivery: [1] })),
+    vehicles: vehs.map((v, i) => ({ id: i + 1, profile: 'driving-car', start: [starts[i].lng, starts[i].lat], end: [depot.lng, depot.lat], capacity: [cap] }))
+  };
+  const r = await fetch(ORS_URL + '/optimization', { method: 'POST', headers: { Authorization: ORS_KEY, 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': UA }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+  if (r.status === 401 || r.status === 403) throw new Error('chave recusada (' + r.status + '). Confira a variável ORS_API_KEY');
+  if (!r.ok) throw new Error('http ' + r.status);
+  const j = await r.json();
+  if (j.code !== 0 || !Array.isArray(j.routes)) throw new Error('resposta ' + j.code);
+  const orders = vehs.map(() => []), seen = new Set();
+  for (const rt of j.routes) {
+    const o = orders[rt.vehicle - 1]; if (!o) continue;
+    for (const st of rt.steps || []) if (st.type === 'job' && stops[st.job - 1] && !seen.has(st.job)) { seen.add(st.job); o.push(stops[st.job - 1]); }
+  }
+  if (seen.size !== stops.length) throw new Error((stops.length - seen.size) + ' entregas ficaram sem veículo');
+  /* O OpenRouteService não conhece a prioridade: o veículo com parada de prioridade alta é reordenado pelo cálculo local. */
+  const final = orders.map((o, i) => (o.some(s => s.priority === 'alta') ? buildOrder(starts[i], o, depot) : o));
+  let cost = 0, km = 0;
+  final.forEach((o, i) => { if (o.length) { cost += pathCost(starts[i], o, depot); km += pathKm(starts[i], o, depot); } });
+  return { cost, km, orders: final, starts };
+}
 let optimizing = false;
 /* Roteiriza as entregas de um dia. Entregas em andamento ficam com o veículo que já está nelas. */
 async function optimize(day) {
@@ -630,7 +727,12 @@ async function optimize(day) {
   if (optimizing) throw new HttpError(409, 'Já existe uma otimização em andamento.');
   optimizing = true;
   try {
-    const depot = db.depot, best = plan(depot, vs, ps), base = baselineKm(depot, vs, ps);
+    const depot = db.depot, base = baselineKm(depot, vs, ps);
+    let best = plan(depot, vs, ps), engine = 'local', engineError = '';
+    if (ORS_KEY) {
+      try { best = await orsPlan(depot, vs, ps, best.starts); engine = 'ors'; }
+      catch (e) { engineError = e.message; console.error('Otimização pelo OpenRouteService falhou, usando o cálculo local: ' + e.message); }
+    }
     for (const d of db.deliveries) if (movable(d)) { d.vehicleId = null; d.order = 0; d.etaMin = null; d.legKm = null; d.byDriver = false; }
     for (const d of db.deliveries) if (d.date === day && d.status === 'em_andamento' && vs.some(v => v.id === d.vehicleId)) d.order = 0; // fica em primeiro
     for (const k of Object.keys(db.routes)) { const [vid, kd] = k.split('@'); if (kd === day && !own.has(vid)) delete db.routes[k]; }
@@ -656,7 +758,7 @@ async function optimize(day) {
         db.routes[routeKey(v.id, day)] = { geometry: [[start.lat, start.lng], ...order.map(d => [d.lat, d.lng]), [depot.lat, depot.lng]], distanceM: pathKm(start, order, depot) * 1000, durationS: cum * 60, straight: true };
       }
     }
-    db.summary = { date: day, baselineKm: base, optimizedKm: best.km, roadKm: roadFailed ? null : roadKm, roadFailed, stops: ps.length, vehicles: vs.length, at: Date.now() };
+    db.summary = { date: day, baselineKm: base, optimizedKm: best.km, roadKm: roadFailed ? null : roadKm, roadFailed, stops: ps.length, vehicles: vs.length, engine, engineError, at: Date.now() };
     changed();
     broadcast('routes', { at: Date.now(), date: day });
     return db.summary;
@@ -807,6 +909,32 @@ function setStatus(d, st, reason, note) {
   } else if (st === 'nao_entregue') {
     Object.assign(d, { status: st, failReason: reason, failNote: note, failedAt: now, deliveredAt: null, doneNote: '', etaMin: null });
   } else Object.assign(d, { status: 'pendente', deliveredAt: null, failedAt: null, failReason: '', failNote: '', doneNote: '', startedAt: null });
+}
+/* Aprende a posição real do cliente com o GPS do motorista no "Entreguei".
+   Só grava quando duas entregas em dias diferentes caem no mesmo ponto (até 40 m), longe do depósito.
+   Ponto marcado à mão no painel nunca é trocado. */
+function learnFromDelivery(d, v) {
+  const c = d.clientId ? db.clients.find(x => x.id === d.clientId) : null;
+  if (!c || c.geoSource === 'manual') return;
+  const lat = num(v.lat), lng = num(v.lng);
+  if (!validLat(lat) || !validLng(lng) || !v.updatedAt || Date.now() - v.updatedAt > FIX_MAX_AGE_MS) return;
+  if (v.acc != null && v.acc > FIX_MAX_ACC_M) return;
+  const fix = { lat, lng };
+  if (db.depot && hav(fix, db.depot) < FIX_DEPOT_KM) return;
+  if (c.geoStatus === 'ok' && validLat(num(c.lat)) && validLng(num(c.lng)) && hav(fix, c) > FIX_MAX_JUMP_KM) return;
+  c.fixes = (c.fixes || []).filter(f => f.day !== d.date).concat({ lat, lng, day: d.date, at: Date.now() }).slice(-5);
+  const n = c.fixes.length;
+  if (n < 2) return;
+  const a = c.fixes[n - 1], b = c.fixes[n - 2];
+  if (hav(a, b) > FIX_AGREE_KM) return;
+  const p = { lat: Math.round((a.lat + b.lat) / 2 * 1e6) / 1e6, lng: Math.round((a.lng + b.lng) / 2 * 1e6) / 1e6 };
+  if (c.geoSource === 'entrega' && hav(p, c) < 0.01) return;
+  Object.assign(c, { lat: p.lat, lng: p.lng, label: 'Posição confirmada nas entregas', approx: false, geoStatus: 'ok', geoError: '', geoSource: 'entrega' });
+  for (const x of db.deliveries) {
+    if (x.clientId !== c.id || !isOpen(x)) continue;
+    Object.assign(x, { lat: p.lat, lng: p.lng, label: c.label, approx: false, geoStatus: 'ok', geoError: '' });
+    if (x.vehicleId) scheduleRoute(x.vehicleId, x.date);
+  }
 }
 function searchClients(qRaw, limit = 8) {
   const q = norm(qRaw);
@@ -1126,7 +1254,8 @@ async function driverApi(req, res, token, action, url) {
   if (action === 'position' && m === 'POST') {
     const b = await readBody(req, 2000), lat = num(b.lat), lng = num(b.lng);
     if (!(validLat(lat) && validLng(lng))) throw new HttpError(400, 'Posição inválida.');
-    v.lat = lat; v.lng = lng; v.updatedAt = Date.now();
+    const acc = num(b.acc);
+    v.lat = lat; v.lng = lng; v.acc = acc !== null && acc >= 0 ? Math.round(acc) : null; v.updatedAt = Date.now();
     v.status = openOn(today()).length ? 'em_rota' : 'livre';
     changed(); return json(res, 200, { ok: true });
   }
@@ -1135,7 +1264,9 @@ async function driverApi(req, res, token, action, url) {
     const d = db.deliveries.find(x => x.id === str(b.id, 40) && x.vehicleId === v.id);
     if (!d) throw new HttpError(404, 'Entrega não encontrada neste veículo.');
     const st = action === 'deliver' ? 'entregue' : str(b.status, 20);
-    if (!(action === 'deliver' && d.status === 'entregue')) setStatus(d, st, str(b.reason, 60), str(b.note, 300));
+    const wasDelivered = d.status === 'entregue';
+    if (!(action === 'deliver' && wasDelivered)) setStatus(d, st, str(b.reason, 60), str(b.note, 300));
+    if (st === 'entregue' && !wasDelivered) learnFromDelivery(d, v);
     v.status = openOn(today()).length ? 'em_rota' : 'livre';
     renumber(v.id, d.date);
     if (d.byDriver || st === 'pendente') scheduleRoute(v.id, d.date);

@@ -380,7 +380,7 @@ function startGps() {
   if (!navigator.geolocation) { say('Este navegador não oferece GPS.'); return; }
   sharing = true; $('#btn-gps').hidden = true; setGps('', 'Procurando sinal de GPS…');
   watchId = navigator.geolocation.watchPosition(p => {
-    lastPos = { lat: p.coords.latitude, lng: p.coords.longitude };
+    lastPos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy || 0) };
     if (Date.now() - lastSent > 5000) send();
   }, err => {
     sharing = false; $('#btn-gps').hidden = false;
