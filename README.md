@@ -66,6 +66,9 @@ Restaurar também salva o estado atual como backup, então dá para desfazer. De
 | `ADMIN_PASSWORD` | Senha do painel (obrigatória na nuvem). Usuário: qualquer um. | `uma-senha-forte` |
 | `CONTACT_EMAIL` | Seu e-mail, exigido pelo serviço gratuito de busca de endereços | `voce@empresa.com.br` |
 | `DATA_DIR` | Só sem banco: pasta do arquivo de dados, num disco persistente | `/var/data` |
+| `TOMTOM_API_KEY` | Opcional e grátis (sem cartão). Chave do TomTom para localizar clientes com mais precisão que o OpenStreetMap. Veja "Mais precisão nos endereços" | `AbCdEf...` |
+| `ORS_API_KEY` | Opcional e grátis (sem cartão). Chave do OpenRouteService para dividir e ordenar as entregas pelas ruas de verdade | `eyJvcmci...` |
+| `TOMTOM_DAILY_LIMIT` / `ORS_DAILY_LIMIT` | Máximo de consultas por dia a cada serviço (padrão 2000 e 400). Passou disso, o sistema volta para o OpenStreetMap e para o cálculo local, sem cobrança | `2000` |
 | `GOOGLE_MAPS_KEY` | Opcional. Chave da Geocoding API do Google para localizar clientes com mais precisão | `AIza...` |
 | `COUNTRY_CODES` | Limita a busca ao país (padrão `br`) | `br` |
 | `TIMEZONE` | Fuso usado para saber qual é o dia de hoje (padrão `America/Sao_Paulo`) | `America/Manaus` |
@@ -140,13 +143,36 @@ A rota é traçada pelas ruas e aparece na hora no mapa do painel, marcada como 
 
 **Incluir uma entrega na rota de um veículo pelo painel:** no formulário de entrega, escolha o **Veículo**. A entrega entra no fim das paradas pendentes dele, inclusive na rota montada pelo motorista, e aparece na hora no celular. O motorista não pode retirar essa parada. Para mudar a entrega de veículo ou tirá-la da rota, clique no lápis (✎) da entrega e troque o veículo.
 
+## Mais precisão nos endereços e nas rotas (opcional e grátis): TomTom e OpenRouteService
+Os dois são gratuitos para o volume de uma distribuidora e **não pedem cartão**. Com a cota do dia esgotada, o serviço só para de responder (não cobra) e o sistema volta sozinho para o OpenStreetMap e para o cálculo local.
+
+**TomTom (localizar clientes)**
+1. Crie uma conta em developer.tomtom.com (Register) e confirme o e-mail.
+2. No Dashboard, em **Keys**, copie a chave que já vem criada.
+3. Cadastre a chave na variável `TOMTOM_API_KEY` e reinicie o app.
+
+Só o número exato da casa conta como posição certa. Quando o TomTom acha só a rua, o cliente fica com **posição aproximada** (ponto amarelo no Mapa de clientes) para você conferir. Resultado em outra cidade, estado ou região de CEP é descartado, e aí o OpenStreetMap tenta. Para relocalizar clientes que já estavam cadastrados, use "Tentar de novo" ou corrija o endereço.
+
+**OpenRouteService (otimizar rotas)**
+1. Crie uma conta em openrouteservice.org (Sign up) e confirme o e-mail.
+2. No Dashboard, em **Request a token**, escolha **Standard**, dê um nome e crie.
+3. Cadastre a chave na variável `ORS_API_KEY` e reinicie o app.
+
+O "Otimizar rotas" passa a dividir as entregas entre os veículos e ordenar as paradas pelas ruas de verdade, e não mais pela distância em linha reta. Cada veículo continua levando a sua parte (por exemplo, 10 e 10 com 20 entregas). Veículo com parada de prioridade alta é reordenado para atendê-la antes. Se o serviço não responder, o resumo avisa e o cálculo local é usado.
+
+## Posição certa dos clientes: conferir e aprender nas entregas
+Nenhum serviço de mapa acerta todos os números de casa. O sistema guarda a posição de cada cliente e melhora com o uso:
+- **Conferir:** na aba **Mapa de clientes**, marque "Só os com posição aproximada". Clique no ponto amarelo e use **Corrigir posição**: depois clique no local exato. Ponto marcado à mão nunca é trocado pelo sistema.
+- **Aprender nas entregas:** com a localização do celular ligada, quando o motorista toca **Entreguei** o sistema anota onde ele está. Quando duas entregas ao mesmo cliente, em dias diferentes, caem no mesmo ponto (até 40 m), essa vira a posição do cliente ("Posição confirmada pelo GPS do motorista"). Não conta: GPS com precisão pior que 60 m, posição enviada há mais de 3 minutos, toque feito no depósito ou a mais de 3 km do ponto atual do cliente.
+
 ## Mais precisão nos endereços (opcional): Google
-A busca gratuita (OpenStreetMap) erra ou não conhece algumas ruas e números do Brasil. Para melhorar muito a precisão, crie uma chave da API "Geocoding" no Google Cloud e informe na variável `GOOGLE_MAPS_KEY`. O sistema passa a usar o Google para localizar os clientes (com CEP e número) e continua guardando o resultado para não pagar duas vezes. Confira o preço e a cota gratuita atuais no site do Google antes de ativar; a conta exige cartão.
+Se você tiver as duas chaves (Google e TomTom), o Google é usado. A busca gratuita (OpenStreetMap) erra ou não conhece algumas ruas e números do Brasil. Para melhorar muito a precisão, crie uma chave da API "Geocoding" no Google Cloud e informe na variável `GOOGLE_MAPS_KEY`. O sistema passa a usar o Google para localizar os clientes (com CEP e número) e continua guardando o resultado para não pagar duas vezes. Confira o preço e a cota gratuita atuais no site do Google antes de ativar; a conta exige cartão.
 
 ## Limites desta versão
 - A busca de endereços e as rotas usam serviços gratuitos do OpenStreetMap. Eles pedem uso moderado (1 busca por segundo, sem busca automática enquanto digita) e não são indicados para volume alto. Localizar 100 clientes leva cerca de 4 minutos (uma única vez, depois fica salvo). Para volume maior ou mais precisão, troque por um serviço pago editando as funções `nominatim` e `osrmRoute` em `server.js`, ou hospede os seus.
 - A precisão de endereços com número varia por cidade. Quando o número não é achado, o sistema marca a entrega como "Posição aproximada".
-- A ordem das paradas é calculada com distância estimada em linha reta; as distâncias e horários exibidos nas rotas vêm do cálculo pelas ruas.
+- Sem `ORS_API_KEY`, a ordem das paradas é calculada com distância estimada em linha reta; as distâncias e horários exibidos nas rotas vêm do cálculo pelas ruas. Com a chave, a divisão e a ordem também são pelas ruas.
+- "Otimizar minha rota", no celular do motorista, continua usando o cálculo local.
 - Senha única para o painel. Cada motorista acessa só pelo link pessoal; trate o link como senha.
 - Todos os dados ficam num único registro (arquivo ou banco). Serve bem para uma empresa; para várias empresas ou muito volume, o próximo passo seria separar em tabelas.
 - O histórico de entregas não é apagado automaticamente, então o registro cresce com o tempo. Com cerca de 100 entregas por dia isso dá alguns megabytes por ano, sem problema. Para anos de histórico com volume alto, o próximo passo seria guardar as entregas numa tabela própria. O traçado das rotas fica guardado só por 2 dias.

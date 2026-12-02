@@ -63,6 +63,27 @@ const fake = http.createServer((req, res) => {
     const legs = []; for (let i = 1; i < pts.length; i++) { const d = hav([pts[i - 1][1], pts[i - 1][0]], [pts[i][1], pts[i][0]]) * 1.2; legs.push({ distance: d, duration: d / 8 }); }
     return res.end(JSON.stringify({ code: 'Ok', routes: [{ distance: legs.reduce((s, l) => s + l.distance, 0), duration: legs.reduce((s, l) => s + l.duration, 0), geometry: { type: 'LineString', coordinates: pts }, legs }] }));
   }
+  let mt;
+  if ((mt = u.pathname.match(/^\/tomtom\/search\/2\/geocode\/(.+)\.json$/))) {
+    const q = decodeURIComponent(mt[1]); fake.ttlog = (fake.ttlog || []).concat({ q, key: u.searchParams.get('key'), country: u.searchParams.get('countrySet') });
+    if (/Chave Ruim/i.test(q)) { res.statusCode = 403; return res.end('{}'); }
+    const addr = (type, city, number) => ({ type, position: { lat: -22.79, lon: -50.2 }, matchConfidence: { score: 0.9 }, address: { freeformAddress: q + ' (tomtom)', municipality: city, countrySubdivisionCode: 'SP', countrySubdivisionName: 'São Paulo', postalCode: '19970-000', streetNumber: number } });
+    if (/Exata/i.test(q)) return res.end(JSON.stringify({ results: [addr('Geography', 'Palmital', ''), addr('Point Address', 'Palmital', '100')] }));
+    if (/So Rua/i.test(q)) return res.end(JSON.stringify({ results: [addr('Street', 'Palmital', '')] }));
+    if (/Outra Cidade/i.test(q)) return res.end(JSON.stringify({ results: [addr('Point Address', 'Assis', '7')] }));
+    return res.end('{"results":[]}');
+  }
+  if (u.pathname === '/ors/optimization' && req.method === 'POST') {
+    let raw = ''; req.on('data', c => { raw += c; });
+    req.on('end', () => {
+      const b = JSON.parse(raw); fake.orsLog = (fake.orsLog || []).concat({ body: b, auth: req.headers.authorization });
+      if (fake.orsFail) { res.statusCode = 500; return res.end('{}'); }
+      const routes = b.vehicles.map(v => ({ vehicle: v.id, steps: [{ type: 'start' }] }));
+      b.jobs.slice().reverse().forEach((j, i) => routes[i % routes.length].steps.push({ type: 'job', job: j.id }));
+      res.end(JSON.stringify({ code: 0, routes }));
+    });
+    return;
+  }
   res.statusCode = 404; res.end('{}');
 });
 
@@ -443,6 +464,60 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
       await gcall('POST', '/api/clients/import', { rows: [{ code: '4', client: 'G4', street: 'RUA NEGADA 1', bairro: 'X', cep: '' }] }); await wait(500);
       const gf = (await gcall('GET', '/api/clients/failed')).clients.find(x => x.code === '4'); assert.match(gf.error, /Chave do Google recusada/); ok('chave do Google recusada gera mensagem clara');
     } finally { gsrv.kill(); }
+
+    // TomTom, OpenRouteService e posição aprendida nas entregas
+    const tport = port + 300, tdir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotast-')), F = 'http://localhost:' + fport;
+    const tsrv = spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: tport, DATA_DIR: tdir, GEO_GAP_MS: '0', GEO_RETRY_MS: '0', TOMTOM_API_KEY: 'TT-TESTE', TOMTOM_URL: F + '/tomtom', TOMTOM_GAP_MS: '0', ORS_API_KEY: 'ORS-TESTE', ORS_URL: F + '/ors', PHOTON_URL: '', NOMINATIM_URL: F, OSRM_URL: F, CEP_URL: F + '/cep', VIACEP_URL: F + '/viacep' }, stdio: ['ignore', 'ignore', 'inherit'] });
+    try {
+      const tb = 'http://localhost:' + tport; for (let i = 0; i < 50; i++) { try { await fetch(tb + '/healthz'); break; } catch (e) { await wait(100); } }
+      const tcall = async (m, p2, b) => { const x = await fetch(tb + p2, { method: m, headers: { 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); return { status: x.status, body: await x.json() }; };
+      await tcall('PUT', '/api/settings', { depotAddress: 'Depósito', depotLat: -22.8, depotLng: -50.22, depotLabel: 'Depósito' });
+      const row = (code, client, street) => ({ code, client, street, bairro: 'Centro', cep: '19970000', city: 'Palmital', uf: 'SP' });
+      await tcall('POST', '/api/clients/import', { rows: [row('T1', 'Exata', 'RUA EXATA 100'), row('T2', 'So Rua', 'RUA SO RUA 5'), row('T3', 'Outra', 'RUA OUTRA CIDADE 7'), row('T4', 'Ruim', 'RUA CHAVE RUIM 1')] });
+      for (let i = 0; i < 80; i++) { if (!(await tcall('GET', '/api/state')).body.geoPending) break; await wait(100); }
+      const tc = async code => (await tcall('GET', '/api/clients/search?q=' + code)).body.results.find(x => x.code === code);
+      const t1 = await tc('T1'), t2 = await tc('T2'), t3 = await tc('T3');
+      assert.strictEqual(t1.geoSource, 'tomtom'); assert.strictEqual(t1.approx, false); assert.ok(Math.abs(t1.lat + 22.79) < 1e-6);
+      assert.strictEqual(t2.geoSource, 'tomtom'); assert.strictEqual(t2.approx, true);
+      assert.ok(fake.ttlog.length >= 4 && fake.ttlog.every(x => x.key === 'TT-TESTE' && x.country === 'BR')); ok('com chave do TomTom: número exato vira posição certa, só a rua fica aproximada');
+      assert.strictEqual(t3.geoSource, 'osm'); ok('resultado do TomTom em outra cidade é descartado e o OpenStreetMap assume');
+      assert.match((await tcall('GET', '/api/clients/failed')).body.clients.find(x => x.code === 'T4').error, /Chave do TomTom recusada/); ok('chave do TomTom recusada gera mensagem clara');
+
+      const va = (await tcall('POST', '/api/vehicles', { name: 'Carro 1' })).body, vb = (await tcall('POST', '/api/vehicles', { name: 'Carro 2' })).body;
+      const dl = {};
+      for (const c of [t1, t2, t3]) dl[c.code] = (await tcall('POST', '/api/deliveries', { clientId: c.id, client: c.name, address: c.address })).body.id;
+      let o = await tcall('POST', '/api/optimize', {});
+      assert.strictEqual(o.status, 200); assert.strictEqual(o.body.engine, 'ors');
+      const lastOrs = fake.orsLog[fake.orsLog.length - 1];
+      assert.strictEqual(lastOrs.auth, 'ORS-TESTE'); assert.strictEqual(lastOrs.body.jobs.length, 3); assert.deepStrictEqual(lastOrs.body.vehicles.map(v => v.capacity[0]), [2, 2]);
+      let tst = (await tcall('GET', '/api/state')).body;
+      assert.ok(Object.values(dl).every(id => { const d = tst.deliveries.find(x => x.id === id); return d.vehicleId && d.order > 0; }));
+      assert.ok([va.id, vb.id].every(id => tst.deliveries.some(d => d.vehicleId === id))); ok('otimização pelo OpenRouteService divide as entregas entre os dois carros');
+      fake.orsFail = true; o = await tcall('POST', '/api/optimize', {}); fake.orsFail = false;
+      assert.strictEqual(o.status, 200); assert.strictEqual(o.body.engine, 'local'); assert.match(o.body.engineError, /500/); ok('OpenRouteService fora do ar: usa o cálculo local e avisa');
+
+      const ttok = tst.vehicles.find(v => v.id === va.id).token, yest = addDays(tst.today, -1);
+      const tdv = (a, b) => fetch(tb + '/api/driver/' + ttok + '/' + a, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(x => x.status);
+      await tcall('PATCH', '/api/deliveries/' + dl.T2, { vehicleId: va.id });
+      assert.strictEqual(await tdv('position', { lat: -22.785, lng: -50.205, acc: 10 }), 200);
+      assert.strictEqual(await tdv('deliver', { id: dl.T2 }), 200);
+      assert.strictEqual((await tc('T2')).geoSource, 'tomtom'); // uma entrega só não basta
+      const y2 = (await tcall('POST', '/api/deliveries', { clientId: t2.id, client: t2.name, address: t2.address, date: yest, vehicleId: va.id })).body.id;
+      await tdv('position', { lat: -22.78510, lng: -50.20505, acc: 12 });
+      assert.strictEqual(await tdv('deliver', { id: y2 }), 200);
+      const l2 = await tc('T2');
+      assert.strictEqual(l2.geoSource, 'entrega'); assert.strictEqual(l2.approx, false); assert.ok(Math.abs(l2.lat + 22.78505) < 1e-5 && Math.abs(l2.lng + 50.205025) < 1e-5);
+      ok('duas entregas em dias diferentes no mesmo ponto corrigem a posição do cliente');
+      await tcall('PATCH', '/api/deliveries/' + dl.T1, { vehicleId: va.id });
+      const y1 = (await tcall('POST', '/api/deliveries', { clientId: t1.id, client: t1.name, address: t1.address, date: yest, vehicleId: va.id })).body.id;
+      await tdv('position', { lat: -22.8, lng: -50.22, acc: 5 }); await tdv('deliver', { id: dl.T1 }); await tdv('deliver', { id: y1 });
+      assert.strictEqual((await tc('T1')).geoSource, 'tomtom'); ok('"Entreguei" tocado no depósito não muda a posição do cliente');
+      await tcall('PATCH', '/api/clients/' + t3.id, { lat: -22.7, lng: -50.1 });
+      const y3 = (await tcall('POST', '/api/deliveries', { clientId: t3.id, client: t3.name, address: t3.address, date: yest, vehicleId: va.id })).body.id;
+      await tcall('PATCH', '/api/deliveries/' + dl.T3, { vehicleId: va.id });
+      await tdv('position', { lat: -22.701, lng: -50.101, acc: 5 }); await tdv('deliver', { id: dl.T3 }); await tdv('deliver', { id: y3 });
+      const l3 = await tc('T3'); assert.strictEqual(l3.geoSource, 'manual'); assert.strictEqual(l3.lat, -22.7); ok('ponto marcado à mão no painel nunca é trocado');
+    } finally { tsrv.kill(); }
 
     // persistência
     await wait(500); const saved = JSON.parse(fs.readFileSync(path.join(dir, 'data.json'), 'utf8'));

@@ -137,7 +137,8 @@ function renderSummary() {
   const p = Math.round((1 - m.optimizedKm / m.baselineKm) * 100);
   s.replaceChildren('Última otimização às ' + fmtHour(m.at) + ': ', h('b', {}, m.stops + ' paradas em ' + m.vehicles + ' veículos'), '. ',
     m.roadKm != null ? h('b', {}, fmtKm(m.roadKm) + ' pelas ruas') : h('b', {}, 'rota pelas ruas indisponível (usando linha reta)'),
-    '. Estimativa de ' + fmtKm(m.optimizedKm) + ' contra ' + fmtKm(m.baselineKm) + ' sem roteirização (' + (p > 0 ? '−' : '+') + Math.abs(p) + '%).');
+    '. Estimativa de ' + fmtKm(m.optimizedKm) + ' contra ' + fmtKm(m.baselineKm) + ' sem roteirização (' + (p > 0 ? '−' : '+') + Math.abs(p) + '%).',
+    m.engine === 'ors' ? ' Divisão e ordem calculadas pelas ruas (OpenRouteService).' : m.engineError ? ' OpenRouteService indisponível (' + m.engineError + '); usado o cálculo local.' : '');
 }
 
 /* ---------------- lista de entregas ---------------- */
@@ -398,7 +399,7 @@ map.on('click', e => {
   }
   if (pickClientId) {
     const id = pickClientId; pickClientId = null;
-    api('PATCH', '/api/clients/' + id, { lat: Math.round(e.latlng.lat * 1e6) / 1e6, lng: Math.round(e.latlng.lng * 1e6) / 1e6 }).then(() => toast('Ponto salvo no cadastro do cliente.')).catch(x => toast(x.message));
+    api('PATCH', '/api/clients/' + id, { lat: Math.round(e.latlng.lat * 1e6) / 1e6, lng: Math.round(e.latlng.lng * 1e6) / 1e6 }).then(() => { toast('Ponto salvo no cadastro do cliente.'); if (map.hasLayer(gClients)) loadClientMap(); }).catch(x => toast(x.message));
     return;
   }
   if (!pickDepot) return;
@@ -739,8 +740,8 @@ function fillCmFilters() {
 }
 const normTxt = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 function cmFiltered() {
-  const q = normTxt($('#cm-q').value.trim()), uf = $('#cm-uf').value, city = $('#cm-city').value, bairro = $('#cm-bairro').value, onlyDay = $('#cm-day').checked;
-  return cmData.clients.filter(c => (!uf || c.uf === uf) && (!city || c.city === city) && (!bairro || c.bairro === bairro) && (!onlyDay || c.inDay) &&
+  const q = normTxt($('#cm-q').value.trim()), uf = $('#cm-uf').value, city = $('#cm-city').value, bairro = $('#cm-bairro').value, onlyDay = $('#cm-day').checked, onlyApprox = $('#cm-approx').checked;
+  return cmData.clients.filter(c => (!uf || c.uf === uf) && (!city || c.city === city) && (!bairro || c.bairro === bairro) && (!onlyDay || c.inDay) && (!onlyApprox || c.approx) &&
     (!q || normTxt(c.code + ' ' + c.name + ' ' + c.address).includes(q)));
 }
 function clientPopup(c) {
@@ -756,23 +757,25 @@ function clientPopup(c) {
     h('b', {}, c.code ? h('span', { class: 'code' }, c.code) : null, c.name), h('div', {}, c.address),
     c.phone ? h('div', {}, 'Telefone: ', ...c.phone.split(/[\/,;]/).map(p => p.trim()).filter(Boolean).flatMap((p, i) => [i ? ' · ' : '', h('a', { href: 'tel:' + p.replace(/[^\d+]/g, '') }, p)])) : null,
     c.notes ? h('div', { class: 'hint' }, 'Obs.: ' + c.notes) : null,
-    c.approx ? h('div', { class: 'hint warn' }, 'Posição aproximada (número não encontrado no mapa).') : null,
-    add);
+    c.approx ? h('div', { class: 'hint warn' }, 'Posição aproximada (número não encontrado no mapa). Confira e corrija se precisar.') : null,
+    c.geoSource === 'entrega' ? h('div', { class: 'hint' }, '✓ Posição confirmada pelo GPS do motorista nas entregas.') : c.geoSource === 'manual' ? h('div', { class: 'hint' }, '✓ Ponto marcado no mapa.') : null,
+    h('div', { class: 'inline' }, add, h('button', { class: 'btn small', type: 'button', onclick: () => { pickClientId = c.id; map.closePopup(); toast('Clique no mapa, no local exato de ' + c.name + '. Use o zoom para ficar preciso.'); } }, 'Corrigir posição')));
 }
 function drawClients(fit) {
   if (!cmData) return;
   const list = cmFiltered();
   gClients.clearLayers(); cmMarkers.clear();
   const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#1456d6';
+  const warnColor = getComputedStyle(document.documentElement).getPropertyValue('--warn').trim() || '#d98a00';
   for (const c of list) {
-    const m = L.circleMarker([c.lat, c.lng], { renderer: clientCanvas, radius: c.inDay ? 8 : 6, color: '#fff', weight: 2, fillColor: c.inDay ? accent : '#455a64', fillOpacity: 0.95 })
+    const m = L.circleMarker([c.lat, c.lng], { renderer: clientCanvas, radius: c.inDay ? 8 : 6, color: '#fff', weight: 2, fillColor: c.inDay ? accent : c.approx ? warnColor : '#455a64', fillOpacity: 0.95 })
       .bindTooltip(c.name).bindPopup(() => clientPopup(c));
     m.addTo(gClients); cmMarkers.set(c.id, m);
   }
   if (fit && list.length) map.fitBounds(L.latLngBounds(list.map(c => [c.lat, c.lng])).pad(0.1), { maxZoom: 15 });
-  const inDay = list.filter(c => c.inDay).length;
+  const inDay = list.filter(c => c.inDay).length, approxN = cmData.clients.filter(c => c.approx).length;
   $('#cm-count').textContent = list.length + ' de ' + cmData.clients.length + ' clientes localizados no mapa' + (inDay ? ' · ' + inDay + ' nas entregas de ' + fmtDay(opDay) + ' (pontos maiores, em azul)' : '') +
-    (cmData.unlocated ? ' · ' + cmData.unlocated + ' sem localização (corrija na aba Clientes)' : '') + '.';
+    (cmData.unlocated ? ' · ' + cmData.unlocated + ' sem localização (corrija na aba Clientes)' : '') + (approxN ? ' · ' + approxN + ' com posição aproximada (pontos amarelos)' : '') + '.';
   const box = $('#cm-list'), shown = list.slice().sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')).slice(0, 200);
   box.replaceChildren(...shown.map(c => h('div', { class: 'row', style: '--vc:' + (c.inDay ? accent : '#455a64'), onclick: () => { const m = cmMarkers.get(c.id); if (m) { map.flyTo(m.getLatLng(), Math.max(map.getZoom(), 16), { duration: 0.6 }); m.openPopup(); } } },
     h('span', { class: 'num' }, c.inDay ? '★' : '·'),
@@ -783,6 +786,7 @@ function drawClients(fit) {
 $('#cm-q').addEventListener('input', () => { clearTimeout(cmTimer); cmTimer = setTimeout(() => drawClients(false), 200); });
 ['#cm-uf', '#cm-city', '#cm-bairro'].forEach(id => $(id).addEventListener('change', () => { fillCmFilters(); drawClients(true); }));
 $('#cm-day').addEventListener('change', () => drawClients(true));
+$('#cm-approx').addEventListener('change', () => drawClients(true));
 /* Mapa de clientes e mapa de entregas usam o mesmo mapa: troca as camadas. */
 function showClientLayer(on) {
   for (const g of [gRoutes, gDel, gVeh]) { if (on) map.removeLayer(g); else if (!map.hasLayer(g)) g.addTo(map); }
