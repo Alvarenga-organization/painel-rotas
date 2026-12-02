@@ -115,6 +115,7 @@ function publicState() {
     vehicles: db.vehicles, deliveries: db.deliveries.filter(d => d.date >= from || isOpen(d)), depot: db.depot, settings: db.settings, summary: db.summary,
     geoPending: db.deliveries.filter(d => d.geoStatus === 'pendente' && !d.clientId).length + db.clients.filter(c => c.geoStatus === 'pendente').length,
     clientCount: db.clients.length, clientFailed: db.clients.filter(c => c.geoStatus === 'falhou').length,
+    tomtom: !!TOMTOM_KEY, reloc, relocLeft: TOMTOM_KEY ? db.clients.filter(relocEligible).length : 0,
     storageWarning: store.temporary ? 'Os dados estão num arquivo temporário e serão APAGADOS quando o servidor reiniciar. Configure a variável DATABASE_URL (veja o README).' : saveProblem
   };
 }
@@ -497,7 +498,7 @@ function pickTomtom(res, ctx) {
   }
   return best;
 }
-async function geocodeClient(c) {
+async function geocodeClient(c, opt = {}) {
   const cep = c.cep || '';
   const info = cep.length === 8 ? await lookupCep(cep) : null;
   const uf = c.uf || (info && info.uf) || Clean.ufFromCep(cep) || '';
@@ -505,7 +506,7 @@ async function geocodeClient(c) {
   if (!city && !uf) { const s = cityState(cleanSuffix(db.settings.suffix || '').split(',').map(x => x.trim()).filter(Boolean)); city = s.city; stateName = s.state; }
   const street = c.street || (info && info.street) || '', bairro = c.bairro || (info && info.bairro) || '', number = c.street ? c.number : '';
   const out = (g, approx, source) => ({ lat: g.lat, lng: g.lng, label: g.label || '', approx: approx || !number, city: g.city || city, uf: g.uf || uf, source });
-  if (GOOGLE_KEY) {
+  if (GOOGLE_KEY && !opt.tomtomOnly) {
     const comp = 'country:BR' + (cep.length === 8 ? '|postal_code:' + Clean.fmtCep(cep) : '');
     const tries = [];
     if (street || cep.length === 8) tries.push({ a: [street && (number ? street + ', ' + number : street), bairro, city, uf].filter(Boolean).join(', ') + ', Brasil', approx: false });
@@ -514,16 +515,22 @@ async function geocodeClient(c) {
     return null;
   }
   /* TomTom: só o número exato da casa ("Point Address") conta como posição certa; o resto fica "aproximado" para revisar. */
-  if (TOMTOM_KEY && (street || cep.length === 8) && useQuota('tomtom', TOMTOM_DAILY)) {
+  /* Relocalizar com o TomTom: não cai para o OpenStreetMap; sem resultado, o cliente fica como está. */
+  if (opt.tomtomOnly) {
+    if (!(street || cep.length === 8)) return null;
+    if (!useQuota('tomtom', TOMTOM_DAILY)) throw new Error('cota');
+  }
+  if (TOMTOM_KEY && (street || cep.length === 8) && (opt.tomtomOnly || useQuota('tomtom', TOMTOM_DAILY))) {
     const q = [street && (number ? street + ', ' + number : street), bairro, city && (city + (uf ? ' - ' + uf : '')), cep.length === 8 ? Clean.fmtCep(cep) : '', 'Brasil'].filter(Boolean).join(', ');
     try {
       const best = pickTomtom(await tomtomGeocode(q), { uf, stateName, city, number, prefix: cep.length >= 5 ? cep.slice(0, 5) : '' });
       if (best) return out({ lat: best.lat, lng: best.lng, label: best.label, city: best.city, uf: best.uf }, !(best.type === 'Point Address' && (!number || best.number === number)), 'tomtom');
     } catch (e) {
-      if (/tomtom chave/.test(e.message)) throw e;
+      if (opt.tomtomOnly || /tomtom chave/.test(e.message)) throw e;
       console.error('TomTom falhou, usando o OpenStreetMap: ' + e.message);
     }
   }
+  if (opt.tomtomOnly) return null;
   if (street) {
     const ctx = { stateName, city, bairro, strict: true, prefix: cep.length >= 5 ? cep.slice(0, 5) : '' };
     const tries = [];
@@ -930,11 +937,48 @@ function learnFromDelivery(d, v) {
   const p = { lat: Math.round((a.lat + b.lat) / 2 * 1e6) / 1e6, lng: Math.round((a.lng + b.lng) / 2 * 1e6) / 1e6 };
   if (c.geoSource === 'entrega' && hav(p, c) < 0.01) return;
   Object.assign(c, { lat: p.lat, lng: p.lng, label: 'Posição confirmada nas entregas', approx: false, geoStatus: 'ok', geoError: '', geoSource: 'entrega' });
+  moveClientDeliveries(c);
+}
+/* Entregas abertas do cliente passam para a nova posição dele (e a rota do veículo é recalculada). */
+function moveClientDeliveries(c) {
   for (const x of db.deliveries) {
     if (x.clientId !== c.id || !isOpen(x)) continue;
-    Object.assign(x, { lat: p.lat, lng: p.lng, label: c.label, approx: false, geoStatus: 'ok', geoError: '' });
+    Object.assign(x, { lat: c.lat, lng: c.lng, label: c.label, approx: !!c.approx, geoStatus: 'ok', geoError: '' });
     if (x.vehicleId) scheduleRoute(x.vehicleId, x.date);
   }
+}
+/* "Relocalizar com o TomTom": refaz a busca dos clientes que foram localizados pelo OpenStreetMap ou não foram achados.
+   Ponto marcado à mão, confirmado nas entregas ou já buscado no TomTom/Google não é tocado.
+   Só troca a posição quando o TomTom acha o número exato, ou quando a posição atual também era aproximada. */
+const reloc = { running: false, total: 0, done: 0, improved: 0, exact: 0, stopped: '', finishedAt: 0 };
+const relocEligible = c => !c.ttChecked && !['manual', 'entrega', 'tomtom', 'google'].includes(c.geoSource) && (c.geoStatus === 'ok' || c.geoStatus === 'falhou');
+async function runReloc() {
+  const ids = db.clients.filter(relocEligible).map(c => c.id);
+  Object.assign(reloc, { running: true, total: ids.length, done: 0, improved: 0, exact: 0, stopped: '', finishedAt: 0 });
+  changed();
+  try {
+    for (const id of ids) {
+      const c = db.clients.find(x => x.id === id);
+      if (!c || !relocEligible(c)) { reloc.done++; continue; }
+      let r;
+      try { r = await geocodeClient(c, { tomtomOnly: true }); }
+      catch (e) {
+        reloc.stopped = e.message === 'cota' ? 'Limite diário do TomTom atingido. Clique de novo amanhã para continuar de onde parou.'
+          : /tomtom chave/.test(e.message) ? 'Chave do TomTom recusada. Confira a variável TOMTOM_API_KEY.'
+          : 'TomTom indisponível agora. Clique de novo mais tarde para continuar de onde parou.';
+        console.error('Relocalização parou: ' + e.message);
+        break;
+      }
+      c.ttChecked = true; reloc.done++;
+      if (r && (!r.approx || c.geoStatus !== 'ok' || c.approx)) {
+        Object.assign(c, { lat: r.lat, lng: r.lng, label: r.label, approx: r.approx, geoStatus: 'ok', geoError: '', geoSource: 'tomtom', city: r.city || c.city, uf: r.uf || c.uf });
+        c.address = Clean.fmtAddress(c);
+        applyClientGeo(c); moveClientDeliveries(c);
+        reloc.improved++; if (!r.approx) reloc.exact++;
+      }
+      if (reloc.done % 10 === 0) changed();
+    }
+  } finally { reloc.running = false; reloc.finishedAt = Date.now(); changed(); }
 }
 function searchClients(qRaw, limit = 8) {
   const q = norm(qRaw);
@@ -1165,10 +1209,10 @@ async function adminApi(req, res, url, p) {
       if (c) {
         const same = c.sig === f.sig;
         Object.assign(c, { code: f.code || c.code, name: f.name, notes: f.notes, phone: f.phone || c.phone || '' });
-        if (!same) Object.assign(c, f, { lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '' });
+        if (!same) Object.assign(c, f, { lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '', ttChecked: false });
         updated++;
       } else {
-        c = { id: uid(), ...f, lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '', createdAt: now + i };
+        c = { id: uid(), ...f, lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '', ttChecked: false, createdAt: now + i };
         db.clients.push(c); created++;
         if (f.code) byCode.set(norm(f.code), c);
         byKey.set(norm(f.name) + '|' + f.sig, c);
@@ -1196,12 +1240,19 @@ async function adminApi(req, res, url, p) {
         const f = clientFields({ code: c.code, client: c.name, street: b.street !== undefined ? b.street : c.raw, bairro: b.bairro !== undefined ? b.bairro : c.bairro, cep: b.cep !== undefined ? b.cep : c.cep, city: c.city, uf: c.uf, notes: c.notes, phone: c.phone });
         if (!clientUsable(f)) throw new HttpError(400, 'Informe a rua e o número ou um CEP completo.');
         f.address = Clean.fmtAddress(f); f.sig = clientSig(f);
-        Object.assign(c, f, { lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '' });
+        Object.assign(c, f, { lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '', ttChecked: false });
         enqueueClientGeo(c.id);
       } else if (b.retry === true) { Object.assign(c, { geoStatus: 'pendente', geoError: '' }); enqueueClientGeo(c.id); }
       else throw new HttpError(400, 'Nada para alterar.');
       applyClientGeo(c); changed(); return json(res, 200, { ok: true });
     }
+  }
+  if (p === '/api/clients/relocate' && m === 'POST') {
+    if (!TOMTOM_KEY) throw new HttpError(400, 'Cadastre a variável TOMTOM_API_KEY no servidor para usar o TomTom.');
+    if (reloc.running) return json(res, 200, { running: true, total: reloc.total });
+    const total = db.clients.filter(relocEligible).length;
+    if (total) runReloc().catch(e => console.error('Relocalização falhou: ' + e.message));
+    return json(res, 200, { running: total > 0, total });
   }
   if (p === '/api/clients/clear' && m === 'POST') { db.clients = []; changed(); return json(res, 200, { ok: true }); }
   if (p === '/api/optimize' && m === 'POST') return json(res, 200, await optimize(dayParam((await readBody(req, 2000)).date)));

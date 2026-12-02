@@ -67,9 +67,11 @@ const fake = http.createServer((req, res) => {
   if ((mt = u.pathname.match(/^\/tomtom\/search\/2\/geocode\/(.+)\.json$/))) {
     const q = decodeURIComponent(mt[1]); fake.ttlog = (fake.ttlog || []).concat({ q, key: u.searchParams.get('key'), country: u.searchParams.get('countrySet') });
     if (/Chave Ruim/i.test(q)) { res.statusCode = 403; return res.end('{}'); }
+    if (fake.ttDown) { res.statusCode = 500; return res.end('{}'); }
     const addr = (type, city, number) => ({ type, position: { lat: -22.79, lon: -50.2 }, matchConfidence: { score: 0.9 }, address: { freeformAddress: q + ' (tomtom)', municipality: city, countrySubdivisionCode: 'SP', countrySubdivisionName: 'São Paulo', postalCode: '19970-000', streetNumber: number } });
     if (/Exata/i.test(q)) return res.end(JSON.stringify({ results: [addr('Geography', 'Palmital', ''), addr('Point Address', 'Palmital', '100')] }));
     if (/So Rua/i.test(q)) return res.end(JSON.stringify({ results: [addr('Street', 'Palmital', '')] }));
+    if (/Depois/i.test(q)) return res.end(JSON.stringify({ results: [addr('Point Address', 'Palmital', '9')] }));
     if (/Outra Cidade/i.test(q)) return res.end(JSON.stringify({ results: [addr('Point Address', 'Assis', '7')] }));
     return res.end('{"results":[]}');
   }
@@ -517,6 +519,29 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
       await tcall('PATCH', '/api/deliveries/' + dl.T3, { vehicleId: va.id });
       await tdv('position', { lat: -22.701, lng: -50.101, acc: 5 }); await tdv('deliver', { id: dl.T3 }); await tdv('deliver', { id: y3 });
       const l3 = await tc('T3'); assert.strictEqual(l3.geoSource, 'manual'); assert.strictEqual(l3.lat, -22.7); ok('ponto marcado à mão no painel nunca é trocado');
+
+      // Relocalizar com o TomTom
+      fake.ttDown = true;
+      await tcall('POST', '/api/clients/import', { rows: [row('T5', 'Depois', 'RUA DEPOIS 9')] });
+      for (let i = 0; i < 80; i++) { if (!(await tcall('GET', '/api/state')).body.geoPending) break; await wait(100); }
+      fake.ttDown = false;
+      const t5 = await tc('T5'); assert.strictEqual(t5.geoSource, 'osm'); ok('TomTom fora do ar na importação: o OpenStreetMap localiza');
+      const d5 = (await tcall('POST', '/api/deliveries', { clientId: t5.id, client: t5.name, address: t5.address })).body.id;
+      let rs = (await tcall('GET', '/api/state')).body;
+      assert.strictEqual(rs.tomtom, true); assert.strictEqual(rs.relocLeft, 2); // T4 (não localizado) e T5 (OpenStreetMap)
+      const relocDone = async () => { for (let i = 0; i < 80; i++) { const b = (await tcall('GET', '/api/state')).body; if (!b.reloc.running && b.reloc.finishedAt) return b; await wait(100); } throw new Error('relocalização não terminou'); };
+      assert.strictEqual((await tcall('POST', '/api/clients/relocate', {})).body.total, 2);
+      rs = await relocDone();
+      assert.match(rs.reloc.stopped, /Chave do TomTom recusada/); assert.strictEqual((await tc('T5')).geoSource, 'osm'); ok('relocalização para e avisa quando a chave é recusada');
+      await tcall('DELETE', '/api/clients/' + (await tcall('GET', '/api/clients/failed')).body.clients.find(x => x.code === 'T4').id);
+      assert.strictEqual((await tcall('POST', '/api/clients/relocate', {})).body.total, 1);
+      rs = await relocDone();
+      const l5 = await tc('T5');
+      assert.strictEqual(l5.geoSource, 'tomtom'); assert.strictEqual(l5.approx, false); assert.ok(Math.abs(l5.lat + 22.79) < 1e-6);
+      assert.strictEqual(rs.reloc.improved, 1); assert.strictEqual(rs.reloc.exact, 1); assert.strictEqual(rs.relocLeft, 0);
+      assert.ok(Math.abs(rs.deliveries.find(d => d.id === d5).lat + 22.79) < 1e-6); ok('"Relocalizar com o TomTom" troca a posição pelo número exato e move a entrega aberta');
+      assert.strictEqual((await tcall('POST', '/api/clients/relocate', {})).body.total, 0);
+      assert.strictEqual((await tc('T3')).geoSource, 'manual'); assert.strictEqual((await tc('T2')).geoSource, 'entrega'); ok('relocalizar não mexe em pontos marcados à mão nem confirmados nas entregas');
     } finally { tsrv.kill(); }
 
     // persistência
