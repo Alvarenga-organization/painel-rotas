@@ -151,7 +151,7 @@ Os dois são gratuitos para o volume de uma distribuidora e **não pedem cartão
 2. No Dashboard, em **Keys**, copie a chave que já vem criada.
 3. Cadastre a chave na variável `TOMTOM_API_KEY` e reinicie o app.
 
-Só o número exato da casa conta como posição certa. Quando o TomTom acha só a rua, o cliente fica com **posição aproximada** (ponto amarelo no Mapa de clientes) para você conferir. Resultado em outra cidade, estado ou região de CEP é descartado, e aí o OpenStreetMap tenta. Para relocalizar clientes que já estavam cadastrados, use "Tentar de novo" ou corrija o endereço.
+Só o número exato da casa conta como posição certa. Quando o TomTom acha só a rua, o cliente fica com **posição aproximada** (ponto amarelo no Mapa de clientes) para você conferir. Resultado em outra cidade, estado ou região de CEP é descartado, e aí o OpenStreetMap tenta. Para os clientes que já estavam cadastrados, use o botão **Relocalizar com o TomTom**, na aba Clientes. Ele busca de novo quem foi localizado pelo OpenStreetMap ou não foi achado, e só troca a posição quando o TomTom encontra algo melhor: o número exato, ou um ponto melhor quando a posição atual também era aproximada. Pontos marcados à mão ou confirmados nas entregas não mudam. Se a cota do dia acabar, clique de novo no dia seguinte e ele continua de onde parou.
 
 **OpenRouteService (otimizar rotas)**
 1. Crie uma conta em openrouteservice.org (Sign up) e confirme o e-mail.

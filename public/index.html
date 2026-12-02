@@ -179,6 +179,12 @@
           <p class="hint">Corrija o endereço ou marque o ponto no mapa. Fica salvo no cadastro e você não precisa repetir.</p>
           <div id="faillist" style="display:grid;gap:10px"></div>
         </div>
+        <div class="card" id="reloccard" hidden>
+          <h3 id="reloctitle">Melhorar a localização com o TomTom</h3>
+          <p class="hint" id="relocnote"></p>
+          <div class="progress" id="relocprog" hidden><i id="relocbar"></i></div>
+          <div><button class="btn small primary" id="btn-reloc" type="button">Relocalizar com o TomTom</button></div>
+        </div>
         <div class="card">
           <h3>Clientes cadastrados</h3>
           <p id="reg-count" class="hint"></p>

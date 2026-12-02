@@ -483,6 +483,34 @@ function renderRegistry() {
   $('#reg-count').textContent = S.clientCount ? S.clientCount + ' clientes cadastrados' + (S.clientFailed ? ', ' + S.clientFailed + ' sem localização no mapa.' : '.') : 'Nenhum cliente cadastrado ainda.';
   $('#client-hint').textContent = S.clientCount ? S.clientCount + ' clientes cadastrados. Digite o código ou o nome para buscar.' : 'Importe seus clientes na aba Clientes para ter sugestões ao digitar.';
 }
+/* Relocalizar com o TomTom: só aparece com a chave cadastrada e quando há clientes para melhorar (ou uma rodada em andamento). */
+function renderReloc() {
+  const card = $('#reloccard'), r = S.reloc || {}, left = S.relocLeft || 0;
+  card.hidden = !S.tomtom || (!r.running && !left && !r.finishedAt);
+  if (card.hidden) return;
+  const prog = $('#relocprog'), btn = $('#btn-reloc');
+  prog.hidden = !r.running && !r.finishedAt;
+  if (r.total) $('#relocbar').style.width = Math.min(100, Math.round(r.done / r.total * 100)) + '%';
+  btn.disabled = !!r.running || !left;
+  if (r.running) {
+    $('#reloctitle').textContent = 'Relocalizando com o TomTom';
+    $('#relocnote').textContent = r.done + ' de ' + r.total + ' clientes conferidos · ' + r.improved + ' com posição melhor (' + r.exact + ' no número exato). Você pode continuar usando o painel.';
+  } else if (r.finishedAt) {
+    $('#reloctitle').textContent = r.stopped ? 'Relocalização pausada' : 'Relocalização concluída';
+    $('#relocnote').textContent = r.done + ' clientes conferidos · ' + r.improved + ' com posição melhor (' + r.exact + ' no número exato).' +
+      (r.stopped ? ' ' + r.stopped : '') + (left ? ' Faltam ' + left + ' clientes.' : '') +
+      ' Os que continuarem aproximados aparecem em amarelo no Mapa de clientes.';
+  } else {
+    $('#reloctitle').textContent = 'Melhorar a localização com o TomTom';
+    $('#relocnote').textContent = left + ' clientes foram localizados pelo OpenStreetMap ou não foram achados. O TomTom busca de novo e só troca a posição quando encontra algo melhor. Pontos marcados à mão e confirmados nas entregas não mudam.';
+  }
+}
+$('#btn-reloc').addEventListener('click', async () => {
+  try {
+    const r = await api('POST', '/api/clients/relocate');
+    toast(r.total ? 'Relocalizando ' + r.total + ' clientes com o TomTom…' : 'Nenhum cliente para relocalizar.');
+  } catch (e) { toast(e.message); }
+});
 function renderGeoProgress() {
   const card = $('#geoprog');
   if (!importTotal) { card.hidden = true; return; }
@@ -807,7 +835,7 @@ function selectTab(p) {
 }
 TABS.forEach(([t, p]) => $('#' + t).addEventListener('click', () => selectTab(p)));
 function render() {
-  renderKpis(); renderSummary(); renderMap(); renderList(); renderFleet(); renderSettings(); renderRegistry(); renderGeoProgress(); checkFailed(); renderVehSelect(); renderLate();
+  renderKpis(); renderSummary(); renderMap(); renderList(); renderFleet(); renderSettings(); renderRegistry(); renderReloc(); renderGeoProgress(); checkFailed(); renderVehSelect(); renderLate();
   renderWeek();
   if (selectedTab === 'p-res') { clearTimeout(resTimer); resTimer = setTimeout(loadReport, 800); }
 }
