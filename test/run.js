@@ -544,6 +544,59 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
       assert.strictEqual((await tc('T3')).geoSource, 'manual'); assert.strictEqual((await tc('T2')).geoSource, 'entrega'); ok('relocalizar não mexe em pontos marcados à mão nem confirmados nas entregas');
     } finally { tsrv.kill(); }
 
+    // vários depósitos: cada carga sai do depósito escolhido
+    const dport = port + 400, F2 = 'http://localhost:' + fport;
+    const startSrv = (pt, extra) => spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: pt, DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'rotasd-')), GEO_GAP_MS: '0', PHOTON_URL: '', NOMINATIM_URL: F2, OSRM_URL: F2, CEP_URL: F2 + '/cep', VIACEP_URL: F2 + '/viacep', ...extra }, stdio: ['ignore', 'ignore', 'inherit'] });
+    const dsrv = startSrv(dport, {}), osrv = startSrv(dport + 1, { ORS_API_KEY: 'ORS-TESTE', ORS_URL: F2 + '/ors' });
+    try {
+      const mk = async pt => {
+        const b = 'http://localhost:' + pt; for (let i = 0; i < 50; i++) { try { await fetch(b + '/healthz'); break; } catch (e) { await wait(100); } }
+        return async (m, p2, body) => { const x = await fetch(b + p2, { method: m, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: x.status, body: await x.json() }; };
+      };
+      const setup = async dc => {
+        await dc('PUT', '/api/settings', { depotAddress: 'Matriz', depotLat: -22.8, depotLng: -50.2, depotLabel: 'Matriz' });
+        const B = (await dc('POST', '/api/depots', { name: 'Filial Assis', address: 'Filial', lat: -22.0, lng: -49.0 })).body;
+        const st0 = (await dc('GET', '/api/state')).body, A = st0.depots[0];
+        const w1 = (await dc('POST', '/api/vehicles', { name: 'V1' })).body, w2 = (await dc('POST', '/api/vehicles', { name: 'V2', depotId: B.id })).body;
+        for (let i = 0; i < 3; i++) {
+          await dc('POST', '/api/deliveries', { client: 'Perto A' + i, address: 'A' + i, lat: -22.8 + i * 0.01, lng: -50.21, label: 'A' + i });
+          await dc('POST', '/api/deliveries', { client: 'Perto B' + i, address: 'B' + i, lat: -22.0 + i * 0.01, lng: -49.01, label: 'B' + i });
+        }
+        return { A, B, w1, w2, st0 };
+      };
+      const dc = await mk(dport), { A, B, w1, w2, st0 } = await setup(dc);
+      assert.strictEqual(st0.depots.length, 2); assert.strictEqual(st0.depot.id, A.id); assert.strictEqual((await dc('POST', '/api/depots', { name: 'Sem endereço' })).status, 400); ok('cadastro de mais de um depósito');
+      assert.strictEqual((await dc('POST', '/api/vehicles', { name: 'X', depotId: 'ffff' })).status, 400); ok('depósito padrão do veículo precisa existir');
+      let r2 = await dc('POST', '/api/optimize', {}); assert.strictEqual(r2.status, 200, JSON.stringify(r2.body)); assert.strictEqual(r2.body.depots, 2);
+      let ds = (await dc('GET', '/api/state')).body.deliveries;
+      assert.ok(ds.filter(d => /Perto A/.test(d.client)).every(d => d.vehicleId === w1.id)); assert.ok(ds.filter(d => /Perto B/.test(d.client)).every(d => d.vehicleId === w2.id));
+      let rts = (await dc('GET', '/api/routes')).body;
+      assert.deepStrictEqual(rts[w2.id].geometry[0], [B.lat, B.lng]); assert.deepStrictEqual(rts[w2.id].geometry.slice(-1)[0], [B.lat, B.lng]);
+      assert.deepStrictEqual(rts[w1.id].geometry[0], [A.lat, A.lng]); ok('otimizar: cada veículo leva as entregas perto do seu depósito e sai e volta para ele');
+      const t0 = st0.today;
+      assert.strictEqual((await dc('PUT', '/api/loads', { vehicleId: w1.id, date: t0, depotId: B.id })).status, 200);
+      for (let i = 0; i < 30; i++) { rts = (await dc('GET', '/api/routes')).body; if (rts[w1.id] && rts[w1.id].geometry[0][0] === B.lat) break; await wait(100); }
+      assert.deepStrictEqual(rts[w1.id].geometry[0], [B.lat, B.lng]); assert.strictEqual((await dc('GET', '/api/state')).body.loadDepots[w1.id + '@' + t0], B.id); ok('painel escolhe o depósito de saída da carga do dia e a rota é refeita');
+      assert.strictEqual((await dc('PUT', '/api/loads', { vehicleId: w1.id, date: '2020-01-01', depotId: B.id })).status, 400); ok('não muda o depósito de um dia que já passou');
+      const tk1 = (await dc('GET', '/api/state')).body.vehicles.find(v => v.id === w1.id).token;
+      let dv1 = (await dc('GET', '/api/driver/' + tk1)).body;
+      assert.strictEqual(dv1.depot.id, B.id); assert.strictEqual(dv1.depots.length, 2); assert.strictEqual(dv1.depotChosen, true);
+      assert.strictEqual((await dc('POST', '/api/driver/' + tk1 + '/depot', { date: t0, depotId: A.id })).status, 200);
+      dv1 = (await dc('GET', '/api/driver/' + tk1)).body; assert.strictEqual(dv1.depot.id, A.id); assert.strictEqual(dv1.depotChosen, false);
+      assert.strictEqual((await dc('POST', '/api/driver/' + tk1 + '/depot', { date: '2020-01-01', depotId: B.id })).status, 400);
+      assert.strictEqual((await dc('POST', '/api/driver/' + tk1 + '/depot', { date: t0, depotId: 'ffff' })).status, 400); ok('motorista escolhe o depósito de onde sai a carga');
+      const tk2 = (await dc('GET', '/api/state')).body.vehicles.find(v => v.id === w2.id).token;
+      assert.strictEqual((await dc('GET', '/api/driver/' + tk2)).body.depot.id, B.id);
+      assert.strictEqual((await dc('PATCH', '/api/depots/' + B.id, { main: true })).status, 200); assert.strictEqual((await dc('GET', '/api/state')).body.depot.id, B.id);
+      assert.strictEqual((await dc('DELETE', '/api/depots/' + B.id)).status, 200);
+      const st2 = (await dc('GET', '/api/state')).body;
+      assert.strictEqual(st2.depots.length, 1); assert.strictEqual(st2.vehicles.find(v => v.id === w2.id).depotId, ''); assert.strictEqual((await dc('GET', '/api/driver/' + tk2)).body.depot.id, A.id); ok('remover um depósito devolve os veículos ao principal');
+
+      const oc = await mk(dport + 1), o = await setup(oc), n0 = (fake.orsLog || []).length;
+      assert.strictEqual((await oc('POST', '/api/optimize', {})).body.engine, 'ors');
+      const ob = fake.orsLog[n0].body; assert.deepStrictEqual(ob.vehicles.map(v => v.end), [[o.A.lng, o.A.lat], [o.B.lng, o.B.lat]]); ok('OpenRouteService recebe o depósito de cada veículo');
+    } finally { dsrv.kill(); osrv.kill(); }
+
     // persistência
     await wait(500); const saved = JSON.parse(fs.readFileSync(path.join(dir, 'data.json'), 'utf8'));
     assert.ok(saved.vehicles.length === 2 && saved.deliveries.length >= 14); ok('dados gravados em disco');
@@ -565,10 +618,11 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
       assert.ok(ms.deliveries.length === 2 && ms.deliveries.every(d => d.date === ms.today));
       const mr = await (await fetch(mb + '/api/routes')).json(); assert.ok(mr.aa11 && mr.aa11.distanceM === 1000);
       assert.strictEqual(ms.summary.date, ms.today);
+      assert.ok(ms.depots.length === 1 && ms.depots[0].lat === -19.9 && ms.depot.id === ms.depots[0].id); ok('depósito único da versão anterior vira o depósito principal');
       const md = await (await fetch(mb + '/api/driver/' + 'b'.repeat(24))).json(); assert.strictEqual(md.stops.length, 2); ok('dados antigos continuam valendo: entregas e rota entram no dia de hoje');
     } finally { msrv.kill(); }
     console.log('\nTodos os testes passaram.');
     process.exitCode = 0;
-  } catch (e) { console.error('\nFALHOU:', e.message); process.exitCode = 1; }
+  } catch (e) { console.error('\nFALHOU:', e.stack); process.exitCode = 1; }
   finally { srv.kill(); fake.close(); }
 })();
