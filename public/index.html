@@ -50,6 +50,11 @@
 
       <div class="panel" id="p-del" role="tabpanel" aria-labelledby="t-del">
         <div class="summary" id="summary" hidden></div>
+        <div class="card" id="loadbox" hidden>
+          <h3>Saída das cargas</h3>
+          <p class="hint" id="loadhint">De qual depósito sai a carga de cada veículo neste dia. O "Otimizar rotas" divide as entregas pelo depósito mais perto de cada uma. O motorista também pode mudar pelo celular.</p>
+          <div id="loadlist" class="loads"></div>
+        </div>
         <details class="add" id="addbox" open>
           <summary id="addsum">Nova entrega</summary>
           <form class="form" id="dform" autocomplete="off">
@@ -193,13 +198,22 @@
       </div>
 
       <div class="panel" id="p-veh" role="tabpanel" aria-labelledby="t-veh" hidden>
+        <div class="card">
+          <h3>Depósitos (pontos de saída e chegada)</h3>
+          <p class="hint">O primeiro é o principal. Cada veículo sai do seu depósito padrão; num dia específico, a carga pode sair de outro (em "Saída das cargas", na aba Entregas, ou pelo motorista no celular).</p>
+          <div id="deplist" class="deps"></div>
+        </div>
         <form class="card" id="sform" autocomplete="off">
-          <h3>Depósito (ponto de saída e chegada)</h3>
+          <h3 id="deptitle">Novo depósito</h3>
+          <div class="field"><label for="s-dname">Nome</label><input id="s-dname" maxlength="60" placeholder="Ex.: Matriz, Filial Assis"></div>
           <div class="field"><label for="s-depot">Endereço do depósito</label><input id="s-depot" maxlength="300" placeholder="Rua, número, bairro, cidade"></div>
-          <div class="field"><label for="s-suffix">Cidade e estado padrão (opcional)</label><input id="s-suffix" maxlength="100" placeholder="Ex.: Contagem, MG">
-            <span class="hint">Acrescentado à busca de todos os endereços. Ajuda quando a planilha não traz cidade.</span></div>
           <p class="hint" id="s-status"></p>
-          <div class="inline"><button class="btn primary" type="submit" id="btn-settings" style="flex:1">Salvar e localizar</button><button class="btn" type="button" id="btn-depot-pick">Marcar no mapa</button></div>
+          <div class="inline"><button class="btn primary" type="submit" id="btn-settings" style="flex:1">Salvar e localizar</button><button class="btn" type="button" id="btn-depot-pick">Marcar no mapa</button><button class="btn" type="button" id="btn-dcancel" hidden>Cancelar</button></div>
+        </form>
+        <form class="card" id="xform" autocomplete="off">
+          <div class="field"><label for="s-suffix">Cidade e estado padrão da busca de endereços (opcional)</label><input id="s-suffix" maxlength="100" placeholder="Ex.: Contagem, MG">
+            <span class="hint">Acrescentado à busca de todos os endereços. Ajuda quando a planilha não traz cidade.</span></div>
+          <div><button class="btn small" type="submit">Salvar</button></div>
         </form>
         <div id="vlist" style="display:grid;gap:10px"></div>
         <form class="card" id="vform" autocomplete="off">
@@ -209,6 +223,8 @@
             <div class="field"><label for="v-plate">Placa</label><input id="v-plate" maxlength="12" placeholder="ABC1D23"></div>
             <div class="field"><label for="v-driver">Motorista</label><input id="v-driver" maxlength="60" placeholder="Nome"></div>
           </div>
+          <div class="field" id="v-depot-f" hidden><label for="v-depot">Depósito padrão</label><select id="v-depot"></select>
+            <span class="hint">De onde a carga deste veículo sai, a não ser que outro depósito seja escolhido para o dia.</span></div>
           <div class="inline"><button class="btn primary" type="submit" id="btn-vsave" style="flex:1">Cadastrar veículo</button><button class="btn" type="button" id="btn-vcancel" hidden>Cancelar</button></div>
         </form>
       </div>

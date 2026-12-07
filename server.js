@@ -56,7 +56,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 /* ---------------- armazenamento ---------------- */
 const store = createStore(DATA_DIR);
-const emptyDb = () => ({ vehicles: [], deliveries: [], clients: [], cepcache: {}, depot: null, settings: { suffix: '' }, routes: {}, summary: null, geocache: {} });
+const emptyDb = () => ({ vehicles: [], deliveries: [], clients: [], cepcache: {}, depots: [], loadDepots: {}, settings: { suffix: '' }, routes: {}, summary: null, geocache: {} });
 let db = emptyDb();
 /* Grava no máximo uma vez a cada store.delayMs; alterações feitas durante a gravação geram outra em seguida. */
 let saveTimer = null, saving = null, dirty = false, saveProblem = '';
@@ -112,7 +112,8 @@ function publicState() {
   const t = today(), from = addDays(t, -STATE_DAYS);
   return {
     today: t, stateFrom: from, failReasons: FAIL_REASONS,
-    vehicles: db.vehicles, deliveries: db.deliveries.filter(d => d.date >= from || isOpen(d)), depot: db.depot, settings: db.settings, summary: db.summary,
+    vehicles: db.vehicles, deliveries: db.deliveries.filter(d => d.date >= from || isOpen(d)), settings: db.settings, summary: db.summary,
+    depot: mainDepot(), depots: db.depots, loadDepots: Object.fromEntries(Object.entries(db.loadDepots).filter(([k]) => k.split('@')[1] >= from)),
     geoPending: db.deliveries.filter(d => d.geoStatus === 'pendente' && !d.clientId).length + db.clients.filter(c => c.geoStatus === 'pendente').length,
     clientCount: db.clients.length, clientFailed: db.clients.filter(c => c.geoStatus === 'falhou').length,
     tomtom: !!TOMTOM_KEY, reloc, relocLeft: TOMTOM_KEY ? db.clients.filter(relocEligible).length : 0,
@@ -159,6 +160,39 @@ const STATUSES = ['pendente', 'em_andamento', 'entregue', 'nao_entregue'];
 const FAIL_REASONS = ['Cliente ausente', 'Estabelecimento fechado', 'Endereço não encontrado', 'Recusado pelo cliente', 'Sem tempo / fora do horário', 'Problema com o veículo', 'Outro'];
 const RESCHEDULED = 'Reagendada';
 const routeKey = (vid, day) => vid + '@' + day;
+
+/* ---------------- depósitos ---------------- */
+/* Pode haver vários depósitos. O primeiro da lista é o principal.
+   Cada veículo pode ter um depósito padrão (v.depotId), e cada carga (veículo num dia) pode sair de outro,
+   escolhido pelo painel ou pelo motorista (db.loadDepots['veiculo@dia'] = id do depósito). */
+const mainDepot = () => db.depots[0] || null;
+const depotById = id => (id && db.depots.find(x => x.id === id)) || null;
+function depotFor(vid, day) {
+  const v = db.vehicles.find(x => x.id === vid);
+  return depotById(db.loadDepots[routeKey(vid, day)]) || depotById(v && v.depotId) || mainDepot();
+}
+const nearDepot = p => db.depots.some(dp => hav(p, dp) < FIX_DEPOT_KM);
+/* Retraça as rotas de hoje em diante com paradas abertas que passam no filtro (depósito mudou de lugar, de escolha...). */
+function rerouteOpen(filter) {
+  const t = today(), seen = new Set();
+  for (const d of db.deliveries) {
+    if (!d.vehicleId || d.date < t || !isOpen(d)) continue;
+    const k = routeKey(d.vehicleId, d.date);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    if (filter(d.vehicleId, d.date)) scheduleRoute(d.vehicleId, d.date);
+  }
+}
+/* Endereço ou ponto marcado no mapa de um depósito. */
+async function depotPlace(b, required) {
+  const address = str(b.address, 300);
+  let lat = num(b.lat), lng = num(b.lng), label = str(b.label, 300);
+  if (validLat(lat) && validLng(lng)) return { address: address || label || 'Ponto marcado no mapa', lat, lng, label: label || address || 'Ponto marcado no mapa' };
+  if (!address) { if (required) throw new HttpError(400, 'Informe o endereço do depósito ou marque o ponto no mapa.'); return null; }
+  let r; try { r = await geocodeAddress(address, true); } catch (e) { throw new HttpError(502, 'Serviço de busca de endereços indisponível.'); }
+  if (!r) throw new HttpError(404, 'Não encontramos o endereço do depósito. Confira o endereço ou use "Marcar no mapa".');
+  return { address, lat: r.lat, lng: r.lng, label: r.label };
+}
 
 function json(res, code, body) {
   const s = JSON.stringify(body);
@@ -329,7 +363,7 @@ function normalizeManual(q) {
 async function manualSearch(q) {
   const n = normalizeManual(q);
   const info = n.cep.length === 8 ? (await lookupCep(n.cep)) || null : null;
-  const near = db.depot && validLat(db.depot.lat) ? { lat: db.depot.lat, lng: db.depot.lng } : null;
+  const md = mainDepot(), near = md ? { lat: md.lat, lng: md.lng } : null;
   const ufCode = n.uf || (info && info.uf) || '', ufName = UF[ufCode] || '';
   const street = n.street || (info && info.street) || '';
   const rest = n.rest.slice();
@@ -689,19 +723,41 @@ function plan(depot, vehs, stops) {
   }
   return best || { cost: 0, km: 0, orders: vehs.map(() => []), starts };
 }
-function baselineKm(depot, vehs, stops) {
-  const groups = vehs.map(() => []);
-  stops.slice().sort((a, b) => a.createdAt - b.createdAt).forEach((s, i) => groups[i % vehs.length].push(s));
-  return groups.reduce((t, g) => t + (g.length ? pathKm(depot, g, depot) : 0), 0);
+/* deps[i]: depósito de onde sai o veículo i. */
+function baselineKm(deps, stops) {
+  const groups = deps.map(() => []);
+  stops.slice().sort((a, b) => a.createdAt - b.createdAt).forEach((s, i) => groups[i % deps.length].push(s));
+  return groups.reduce((t, g, i) => t + (g.length ? pathKm(deps[i], g, deps[i]) : 0), 0);
+}
+/* Vários depósitos no mesmo dia: cada parada vai para o depósito mais perto, respeitando a parte de cada um
+   (proporcional ao número de veículos que saem dele). Depois cada depósito é roteirizado como antes. */
+function planMulti(deps, vehs, stops) {
+  const ids = [...new Set(deps.map(d => d.id))];
+  if (ids.length === 1) return plan(deps[0], vehs, stops);
+  const n = stops.length, k = vehs.length;
+  const groups = ids.map(id => { const idx = deps.map((d, i) => (d.id === id ? i : -1)).filter(i => i >= 0); return { depot: deps[idx[0]], idx, cap: Math.ceil(n * idx.length / k), stops: [] }; });
+  /* Primeiro as paradas em que a escolha do depósito faz mais diferença. */
+  const ranked = stops.map(s => {
+    const ds = groups.map((g, gi) => ({ gi, km: hav(s, g.depot) })).sort((a, b) => a.km - b.km);
+    return { s, ds, regret: ds[1].km - ds[0].km };
+  }).sort((a, b) => b.regret - a.regret);
+  for (const r of ranked) { const g = groups[r.ds.find(x => groups[x.gi].stops.length < groups[x.gi].cap).gi]; g.stops.push(r.s); }
+  const out = { cost: 0, km: 0, orders: vehs.map(() => []), starts: new Array(k) };
+  for (const g of groups) {
+    const r = plan(g.depot, g.idx.map(i => vehs[i]), g.stops);
+    g.idx.forEach((vi, j) => { out.orders[vi] = r.orders[j]; out.starts[vi] = r.starts[j]; });
+    out.cost += r.cost; out.km += r.km;
+  }
+  return out;
 }
 /* OpenRouteService (VROOM): divide as entregas entre os veículos e ordena pelas ruas de verdade.
    Cada veículo leva no máximo a sua parte das entregas, para a divisão continuar equilibrada como no cálculo local. */
-async function orsPlan(depot, vehs, stops, starts) {
+async function orsPlan(deps, vehs, stops, starts) {
   if (!useQuota('ors', ORS_DAILY)) throw new Error('limite diário de otimizações atingido');
   const cap = Math.ceil(stops.length / vehs.length);
   const body = {
     jobs: stops.map((s, i) => ({ id: i + 1, location: [s.lng, s.lat], service: SERVICE_MIN * 60, delivery: [1] })),
-    vehicles: vehs.map((v, i) => ({ id: i + 1, profile: 'driving-car', start: [starts[i].lng, starts[i].lat], end: [depot.lng, depot.lat], capacity: [cap] }))
+    vehicles: vehs.map((v, i) => ({ id: i + 1, profile: 'driving-car', start: [starts[i].lng, starts[i].lat], end: [deps[i].lng, deps[i].lat], capacity: [cap] }))
   };
   const r = await fetch(ORS_URL + '/optimization', { method: 'POST', headers: { Authorization: ORS_KEY, 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': UA }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
   if (r.status === 401 || r.status === 403) throw new Error('chave recusada (' + r.status + '). Confira a variável ORS_API_KEY');
@@ -715,15 +771,15 @@ async function orsPlan(depot, vehs, stops, starts) {
   }
   if (seen.size !== stops.length) throw new Error((stops.length - seen.size) + ' entregas ficaram sem veículo');
   /* O OpenRouteService não conhece a prioridade: o veículo com parada de prioridade alta é reordenado pelo cálculo local. */
-  const final = orders.map((o, i) => (o.some(s => s.priority === 'alta') ? buildOrder(starts[i], o, depot) : o));
+  const final = orders.map((o, i) => (o.some(s => s.priority === 'alta') ? buildOrder(starts[i], o, deps[i]) : o));
   let cost = 0, km = 0;
-  final.forEach((o, i) => { if (o.length) { cost += pathCost(starts[i], o, depot); km += pathKm(starts[i], o, depot); } });
+  final.forEach((o, i) => { if (o.length) { cost += pathCost(starts[i], o, deps[i]); km += pathKm(starts[i], o, deps[i]); } });
   return { cost, km, orders: final, starts };
 }
 let optimizing = false;
 /* Roteiriza as entregas de um dia. Entregas em andamento ficam com o veículo que já está nelas. */
 async function optimize(day) {
-  if (!db.depot) throw new HttpError(400, 'Defina o endereço do depósito na aba Frota.');
+  if (!db.depots.length) throw new HttpError(400, 'Cadastre o depósito na aba Frota.');
   /* Veículos cuja rota do dia foi montada pelo próprio motorista ficam de fora: a ordem dele é respeitada. */
   const own = driverOwned(day);
   const vs = db.vehicles.filter(v => v.active && !own.has(v.id));
@@ -734,10 +790,11 @@ async function optimize(day) {
   if (optimizing) throw new HttpError(409, 'Já existe uma otimização em andamento.');
   optimizing = true;
   try {
-    const depot = db.depot, base = baselineKm(depot, vs, ps);
-    let best = plan(depot, vs, ps), engine = 'local', engineError = '';
+    /* Cada veículo sai do depósito escolhido para a carga do dia (ou do padrão dele) e volta para lá. */
+    const deps = vs.map(v => depotFor(v.id, day)), base = baselineKm(deps, ps);
+    let best = planMulti(deps, vs, ps), engine = 'local', engineError = '';
     if (ORS_KEY) {
-      try { best = await orsPlan(depot, vs, ps, best.starts); engine = 'ors'; }
+      try { best = await orsPlan(deps, vs, ps, best.starts); engine = 'ors'; }
       catch (e) { engineError = e.message; console.error('Otimização pelo OpenRouteService falhou, usando o cálculo local: ' + e.message); }
     }
     for (const d of db.deliveries) if (movable(d)) { d.vehicleId = null; d.order = 0; d.etaMin = null; d.legKm = null; d.byDriver = false; }
@@ -745,7 +802,7 @@ async function optimize(day) {
     for (const k of Object.keys(db.routes)) { const [vid, kd] = k.split('@'); if (kd === day && !own.has(vid)) delete db.routes[k]; }
     let roadKm = 0, roadFailed = 0;
     for (let i = 0; i < vs.length; i++) {
-      const v = vs[i], order = best.orders[i];
+      const v = vs[i], order = best.orders[i], depot = deps[i];
       order.forEach((d, j) => { d.vehicleId = v.id; d.order = j + 1; });
       renumber(v.id, day);
       /* Com uma entrega em andamento, a rota é traçada a partir dela, na ordem nova. */
@@ -765,7 +822,7 @@ async function optimize(day) {
         db.routes[routeKey(v.id, day)] = { geometry: [[start.lat, start.lng], ...order.map(d => [d.lat, d.lng]), [depot.lat, depot.lng]], distanceM: pathKm(start, order, depot) * 1000, durationS: cum * 60, straight: true };
       }
     }
-    db.summary = { date: day, baselineKm: base, optimizedKm: best.km, roadKm: roadFailed ? null : roadKm, roadFailed, stops: ps.length, vehicles: vs.length, engine, engineError, at: Date.now() };
+    db.summary = { date: day, baselineKm: base, optimizedKm: best.km, roadKm: roadFailed ? null : roadKm, roadFailed, stops: ps.length, vehicles: vs.length, depots: new Set(deps.map(d => d.id)).size, engine, engineError, at: Date.now() };
     changed();
     broadcast('routes', { at: Date.now(), date: day });
     return db.summary;
@@ -821,8 +878,9 @@ async function routeVehicle(vid, day) {
     if (!order.length) { delete db.routes[k]; changed(); broadcast('routes', { at: Date.now(), date: day }); return; }
     /* O GPS só vale como ponto de partida na rota de hoje. */
     const recent = day === today() && v.updatedAt && Date.now() - v.updatedAt < 30 * 60000 && validLat(num(v.lat)) && validLng(num(v.lng));
-    const start = recent ? { lat: v.lat, lng: v.lng } : (db.depot || order[0]);
-    const end = db.depot || order[order.length - 1];
+    const dp = depotFor(vid, day);
+    const start = recent ? { lat: v.lat, lng: v.lng } : (dp || order[0]);
+    const end = dp || order[order.length - 1];
     const pts = [start, ...order, end];
     try {
       const rt = await osrmRoute(pts);
@@ -927,7 +985,7 @@ function learnFromDelivery(d, v) {
   if (!validLat(lat) || !validLng(lng) || !v.updatedAt || Date.now() - v.updatedAt > FIX_MAX_AGE_MS) return;
   if (v.acc != null && v.acc > FIX_MAX_ACC_M) return;
   const fix = { lat, lng };
-  if (db.depot && hav(fix, db.depot) < FIX_DEPOT_KM) return;
+  if (nearDepot(fix)) return;
   if (c.geoStatus === 'ok' && validLat(num(c.lat)) && validLng(num(c.lng)) && hav(fix, c) > FIX_MAX_JUMP_KM) return;
   c.fixes = (c.fixes || []).filter(f => f.day !== d.date).concat({ lat, lng, day: d.date, at: Date.now() }).slice(-5);
   const n = c.fixes.length;
@@ -1001,9 +1059,20 @@ function searchClients(qRaw, limit = 8) {
 /* ---------------- API do despachante ---------------- */
 function vehicleView(body, v) {
   const name = str(body.name, 40), plate = str(body.plate, 12).toUpperCase(), driver = str(body.driver, 60);
-  if (v) { if (name) v.name = name; if (body.plate !== undefined) v.plate = plate; if (body.driver !== undefined) v.driver = driver; if (typeof body.active === 'boolean') v.active = body.active; return v; }
+  const depotId = str(body.depotId, 40);
+  if (depotId && !depotById(depotId)) throw new HttpError(400, 'Depósito não encontrado.');
+  if (v) { if (name) v.name = name; if (body.plate !== undefined) v.plate = plate; if (body.driver !== undefined) v.driver = driver; if (typeof body.active === 'boolean') v.active = body.active; if (body.depotId !== undefined) v.depotId = depotId; return v; }
   if (!name) throw new HttpError(400, 'Informe o nome do veículo.');
-  return { id: uid(), name, plate, driver, token: crypto.randomBytes(12).toString('hex'), active: true, lat: null, lng: null, status: 'livre', updatedAt: null };
+  return { id: uid(), name, plate, driver, depotId, token: crypto.randomBytes(12).toString('hex'), active: true, lat: null, lng: null, status: 'livre', updatedAt: null };
+}
+/* Escolhe o depósito de saída da carga do veículo no dia e retraça a rota. */
+function setLoadDepot(v, day, depotId) {
+  if (depotId && !depotById(depotId)) throw new HttpError(400, 'Depósito não encontrado.');
+  const k = routeKey(v.id, day);
+  const def = depotById(v.depotId) || mainDepot();
+  if (depotId && depotId !== (def && def.id)) db.loadDepots[k] = depotId; else delete db.loadDepots[k];
+  if (db.deliveries.some(d => d.vehicleId === v.id && d.date === day && isOpen(d))) scheduleRoute(v.id, day);
+  changed();
 }
 function newDelivery(row, now) {
   const address = str(row.address, 300);
@@ -1079,18 +1148,62 @@ async function adminApi(req, res, url, p) {
   if (p === '/api/settings' && m === 'PUT') {
     const b = await readBody(req);
     if (b.suffix !== undefined) db.settings.suffix = str(b.suffix, 100);
-    const address = str(b.depotAddress, 300);
-    if (address) {
-      let lat = num(b.depotLat), lng = num(b.depotLng), label = str(b.depotLabel, 300);
-      if (!(validLat(lat) && validLng(lng))) {
-        let r; try { r = await geocodeAddress(address, true); } catch (e) { throw new HttpError(502, 'Serviço de busca de endereços indisponível.'); }
-        if (!r) throw new HttpError(404, 'Não encontramos o endereço do depósito. Confira o endereço ou use "Marcar no mapa".');
-        lat = r.lat; lng = r.lng; label = r.label;
-      }
-      db.depot = { address, lat, lng, label };
+    /* Compatível com a versão de um depósito só: altera (ou cria) o depósito principal. */
+    const place = str(b.depotAddress, 300) ? await depotPlace({ address: b.depotAddress, lat: b.depotLat, lng: b.depotLng, label: b.depotLabel }, true) : null;
+    if (place) {
+      const md = mainDepot();
+      if (md) { Object.assign(md, place); rerouteOpen((vid, day) => depotFor(vid, day) === md); }
+      else db.depots.push({ id: uid(), name: 'Depósito principal', ...place });
     }
     changed();
     return json(res, 200, publicState());
+  }
+  if (p === '/api/depots' && m === 'POST') {
+    const b = await readBody(req);
+    const place = await depotPlace(b, true);
+    const dp = { id: uid(), name: str(b.name, 60) || (db.depots.length ? 'Depósito ' + (db.depots.length + 1) : 'Depósito principal'), ...place };
+    db.depots.push(dp);
+    changed();
+    return json(res, 201, dp);
+  }
+  if ((mm = p.match(/^\/api\/depots\/([a-f0-9]+)$/))) {
+    const dp = depotById(mm[1]);
+    if (!dp) throw new HttpError(404, 'Depósito não encontrado.');
+    if (m === 'PATCH') {
+      const b = await readBody(req);
+      const place = await depotPlace(b, false);
+      if (b.name !== undefined) dp.name = str(b.name, 60) || dp.name;
+      if (b.main === true && db.depots[0] !== dp) {
+        /* Só as cargas sem depósito escolhido e de veículos sem depósito padrão mudam de saída. */
+        const was = new Map(); rerouteOpen((vid, day) => { was.set(routeKey(vid, day), depotFor(vid, day)); return false; });
+        db.depots = [dp, ...db.depots.filter(x => x !== dp)];
+        rerouteOpen((vid, day) => was.get(routeKey(vid, day)) !== depotFor(vid, day));
+      }
+      if (place) { Object.assign(dp, place); rerouteOpen((vid, day) => depotFor(vid, day) === dp); }
+      changed();
+      return json(res, 200, dp);
+    }
+    if (m === 'DELETE') {
+      /* Os veículos e as cargas que saíam dele passam para o padrão do veículo ou para o principal. */
+      const using = new Set();
+      rerouteOpen((vid, day) => { if (depotFor(vid, day) === dp) using.add(routeKey(vid, day)); return false; });
+      db.depots = db.depots.filter(x => x !== dp);
+      for (const v of db.vehicles) if (v.depotId === dp.id) v.depotId = '';
+      for (const [k, id] of Object.entries(db.loadDepots)) if (id === dp.id) delete db.loadDepots[k];
+      rerouteOpen((vid, day) => using.has(routeKey(vid, day)));
+      changed();
+      return json(res, 200, { ok: true });
+    }
+  }
+  if (p === '/api/loads' && m === 'PUT') {
+    /* Depósito de onde sai a carga de um veículo num dia ("" volta para o depósito padrão do veículo). */
+    const b = await readBody(req, 2000);
+    const v = db.vehicles.find(x => x.id === str(b.vehicleId, 40));
+    if (!v) throw new HttpError(404, 'Veículo não encontrado.');
+    if (!validDay(b.date)) throw new HttpError(400, 'Dia inválido.');
+    if (b.date < today()) throw new HttpError(400, 'Esse dia já passou.');
+    setLoadDepot(v, b.date, str(b.depotId, 40));
+    return json(res, 200, { ok: true, depotId: (depotFor(v.id, b.date) || {}).id || '' });
   }
   if (p === '/api/vehicles' && m === 'POST') {
     const v = vehicleView(await readBody(req));
@@ -1099,11 +1212,17 @@ async function adminApi(req, res, url, p) {
   if ((mm = p.match(/^\/api\/vehicles\/([a-f0-9]+)$/))) {
     const v = db.vehicles.find(x => x.id === mm[1]);
     if (!v) throw new HttpError(404, 'Veículo não encontrado.');
-    if (m === 'PATCH') { vehicleView(await readBody(req), v); changed(); return json(res, 200, v); }
+    if (m === 'PATCH') {
+      const before = v.depotId || '';
+      vehicleView(await readBody(req), v);
+      if ((v.depotId || '') !== before) rerouteOpen((vid, day) => vid === v.id && !db.loadDepots[routeKey(vid, day)]);
+      changed(); return json(res, 200, v);
+    }
     if (m === 'DELETE') {
       db.vehicles = db.vehicles.filter(x => x.id !== v.id);
       for (const d of db.deliveries) if (d.vehicleId === v.id && isOpen(d)) { d.vehicleId = null; d.order = 0; d.etaMin = null; d.legKm = null; d.byDriver = false; }
       for (const k of Object.keys(db.routes)) if (k.startsWith(v.id + '@')) delete db.routes[k];
+      for (const k of Object.keys(db.loadDepots)) if (k.startsWith(v.id + '@')) delete db.loadDepots[k];
       changed(); broadcast('routes', { at: Date.now() });
       return json(res, 200, { ok: true });
     }
@@ -1300,7 +1419,10 @@ async function driverApi(req, res, token, action, url) {
         status: d.status, deliveredAt: d.deliveredAt, startedAt: d.startedAt || null, failedAt: d.failedAt || null, failReason: d.failReason || '', failNote: d.failNote || '', doneNote: d.doneNote || '',
         rescheduled: !!d.rescheduledTo, canRemove: isOpen(d) && !!(d.addedByDriver || d.takenByDriver), geoStatus: d.geoStatus, approx: d.approx
       }));
-    return json(res, 200, { vehicle: { name: v.name, plate: v.plate, driver: v.driver, active: v.active }, depot: db.depot ? { lat: db.depot.lat, lng: db.depot.lng } : null, date: day, today: today(), reasons: FAIL_REASONS, stops: mine, hasClients: db.clients.length > 0 });
+    const dp = depotFor(v.id, day);
+    return json(res, 200, { vehicle: { name: v.name, plate: v.plate, driver: v.driver, active: v.active },
+      depot: dp ? { id: dp.id, name: dp.name, address: dp.address, lat: dp.lat, lng: dp.lng } : null, depotChosen: !!db.loadDepots[routeKey(v.id, day)],
+      depots: db.depots.map(x => ({ id: x.id, name: x.name, address: x.address })), date: day, today: today(), reasons: FAIL_REASONS, stops: mine, hasClients: db.clients.length > 0 });
   }
   if (action === 'position' && m === 'POST') {
     const b = await readBody(req, 2000), lat = num(b.lat), lng = num(b.lng);
@@ -1322,6 +1444,11 @@ async function driverApi(req, res, token, action, url) {
     renumber(v.id, d.date);
     if (d.byDriver || st === 'pendente') scheduleRoute(v.id, d.date);
     changed(); return json(res, 200, { ok: true });
+  }
+  if (action === 'depot' && m === 'POST') {
+    const b = await readBody(req, 2000), day = planDay(b.date);
+    setLoadDepot(v, day, str(b.depotId, 40));
+    return json(res, 200, { ok: true });
   }
   if (action === 'carry' && m === 'POST') {
     const day = dayParam((await readBody(req, 2000)).date);
@@ -1390,8 +1517,9 @@ async function driverApi(req, res, token, action, url) {
     const list = openOn(day), located = list.filter(d => d.geoStatus === 'ok'), rest = list.filter(d => d.geoStatus !== 'ok');
     if (located.length < 2) throw new HttpError(400, 'Você precisa de ao menos 2 paradas pendentes com endereço localizado para otimizar.');
     const recent = day === today() && v.updatedAt && Date.now() - v.updatedAt < 30 * 60000 && validLat(num(v.lat)) && validLng(num(v.lng));
-    const start = recent ? { lat: v.lat, lng: v.lng } : (db.depot || located[0]);
-    const end = db.depot || start;
+    const dp = depotFor(v.id, day);
+    const start = recent ? { lat: v.lat, lng: v.lng } : (dp || located[0]);
+    const end = dp || start;
     const before = pathKm(start, located, end);
     const best = buildOrder(start, located, end);
     const doneCount = db.deliveries.filter(d => d.vehicleId === v.id && d.date === day && !isOpen(d)).length;
@@ -1411,12 +1539,20 @@ function migrate() {
   for (const d of db.deliveries) if (!validDay(d.date)) d.date = d.status === 'entregue' && d.deliveredAt ? dayOf(d.deliveredAt) : t;
   for (const k of Object.keys(db.routes || {})) if (!k.includes('@')) { db.routes[routeKey(k, t)] = db.routes[k]; delete db.routes[k]; }
   if (db.summary && !db.summary.date) db.summary.date = t;
+  /* Versão com um depósito só: ele vira o depósito principal. */
+  if (!Array.isArray(db.depots)) db.depots = [];
+  if (!db.depots.length && db.depot && validLat(num(db.depot.lat)) && validLng(num(db.depot.lng))) db.depots.push({ id: uid(), name: 'Depósito principal', address: db.depot.address || '', lat: db.depot.lat, lng: db.depot.lng, label: db.depot.label || db.depot.address || '' });
+  delete db.depot;
+  if (!db.loadDepots || typeof db.loadDepots !== 'object') db.loadDepots = {};
   pruneRoutes();
 }
 /* O traçado das rotas ocupa espaço: guarda só de anteontem em diante. */
 function pruneRoutes() {
   const min = addDays(today(), -2); let n = 0;
   for (const k of Object.keys(db.routes)) if ((k.split('@')[1] || '') < min) { delete db.routes[k]; n++; }
+  /* Escolhas de depósito das cargas: guarda 60 dias. */
+  const minLoad = addDays(today(), -60);
+  for (const k of Object.keys(db.loadDepots || {})) if ((k.split('@')[1] || '') < minLoad) { delete db.loadDepots[k]; n++; }
   return n;
 }
 let lastDay = null;
@@ -1448,7 +1584,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/healthz') return json(res, 200, { ok: true });
     let m;
     if ((m = p.match(/^\/m\/([a-f0-9]{16,64})$/)) && req.method === 'GET') return sendFile(res, 'motorista.html');
-    if ((m = p.match(/^\/api\/driver\/([a-f0-9]{16,64})(?:\/(position|deliver|clients|stop|stop-remove|stop-move|optimize|status|carry))?$/))) return await driverApi(req, res, m[1], m[2], url);
+    if ((m = p.match(/^\/api\/driver\/([a-f0-9]{16,64})(?:\/(position|deliver|clients|stop|stop-remove|stop-move|optimize|status|carry|depot))?$/))) return await driverApi(req, res, m[1], m[2], url);
     if (!isAdmin(req)) {
       res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Painel de Rotas", charset="UTF-8"', 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('Acesso restrito. Informe a senha do painel.');

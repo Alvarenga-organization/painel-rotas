@@ -5,6 +5,7 @@ Sistema para roteirizar entregas, ver os veículos no mapa em tempo real e impor
 **O que ele faz**
 - Cadastro de veículos, com um link pessoal para o celular de cada motorista (GPS em tempo real e botão "Entreguei").
 - Busca de endereço: digite, aperte Enter, escolha o resultado e veja a rota pelas ruas a partir do depósito.
+- Um ou vários depósitos: cada carga (veículo no dia) sai do depósito escolhido pelo painel ou pelo motorista.
 - Cadastro de clientes importado de planilha .xls, .xlsx ou .csv (código, nome e endereço). Ao criar uma entrega, digite o código ou o nome e o sistema sugere o cliente, com o endereço já localizado.
 - "Otimizar rotas": divide as entregas do dia entre os veículos, ordena as paradas (prioridade alta primeiro) e desenha a rota pelas ruas com horário estimado de chegada.
 - Planejamento da semana: cada entrega tem o dia em que deve ser feita; distribua as entregas pelos dias e roteirize um dia de cada vez.
@@ -16,7 +17,7 @@ Sistema para roteirizar entregas, ver os veículos no mapa em tempo real e impor
 1. Instale o Node.js 20 ou mais novo (nodejs.org).
 2. Abra um terminal nesta pasta e rode: `npm start`
 3. Abra http://localhost:3000
-4. Na aba **Frota**, informe o endereço do depósito e cadastre os veículos.
+4. Na aba **Frota**, cadastre o depósito (ou os depósitos) e os veículos.
 
 Para conferir o servidor sem internet: `npm test` (usa serviços de mapa simulados).
 
@@ -74,6 +75,18 @@ Restaurar também salva o estado atual como backup, então dá para desfazer. De
 | `TIMEZONE` | Fuso usado para saber qual é o dia de hoje (padrão `America/Sao_Paulo`) | `America/Manaus` |
 
 Com banco, as alterações são gravadas no máximo a cada 4 segundos (`SAVE_EVERY_MS`). Sem banco e sem disco persistente, os dados são apagados a cada atualização do aplicativo.
+
+## Vários depósitos
+Na aba **Frota**, cadastre quantos depósitos precisar (nome e endereço, ou "Marcar no mapa"). O primeiro da lista é o **principal**; use "Tornar principal" para trocar.
+
+- **Depósito padrão do veículo:** no cadastro do veículo, escolha de onde a carga dele costuma sair. Sem escolha, sai do principal.
+- **Saída da carga do dia:** com mais de um depósito, a aba **Entregas** mostra o quadro **Saída das cargas**, com o depósito de cada veículo no dia em operação. Mude ali para que a carga daquele dia saia de outro depósito; os outros dias continuam com o padrão.
+- **Pelo motorista:** no link pessoal, o campo **"Esta carga sai do depósito"** faz a mesma escolha para o dia que ele está vendo (hoje ou dias seguintes).
+- A rota de cada veículo sai do depósito da carga e termina nele. Ao trocar o depósito, a rota aberta é refeita na hora.
+- **Otimizar rotas:** cada entrega vai para o depósito mais perto dela, e cada depósito fica com uma parte das entregas proporcional ao número de veículos que saem dele (2 veículos na matriz e 1 na filial: cerca de 2/3 e 1/3). Com a chave do OpenRouteService, a divisão é feita pelas ruas, já considerando o depósito de cada veículo. Escolha a saída das cargas **antes** de otimizar.
+- Remover um depósito: os veículos e as cargas que saíam dele passam a sair do depósito padrão do veículo ou do principal.
+
+Os dados da versão anterior continuam valendo: o depósito único vira o depósito principal.
 
 ## Clientes e planilha
 Na aba **Clientes**, escolha o arquivo. O sistema reconhece sozinho as colunas Código, Cliente, Endereço, Bairro e CEP (e Cidade, UF, Telefone e Observação, se existirem), ignora colunas vazias e mostra como cada cliente vai ficar antes de importar. Só essas informações entram no sistema.

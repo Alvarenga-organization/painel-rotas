@@ -33,7 +33,7 @@ h2{font-size:17px;margin:0}
 #msg{font-size:14px;color:var(--warn)}
 #msg:empty{display:none}
 label{font-size:14px;font-weight:600;display:grid;gap:4px}
-input,textarea{font:16px system-ui,sans-serif;width:100%;min-height:44px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);min-width:0}
+input,textarea,select{font:16px system-ui,sans-serif;width:100%;min-height:44px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);min-width:0}
 textarea{min-height:64px;resize:vertical}
 .stops{list-style:none;margin:0;padding:0;display:grid;gap:0}
 .stop{display:grid;grid-template-columns:30px minmax(0,1fr);gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}
@@ -88,6 +88,10 @@ a.tel{color:var(--accent);font-weight:600}
     </div>
     <button class="linkbtn" id="d-today" type="button" hidden>Voltar para hoje</button>
     <div class="counts" id="counts"></div>
+  </section>
+  <section class="card" id="depbox" hidden>
+    <label>Esta carga sai do depósito<select id="dep"></select></label>
+    <p class="muted" id="dephint"></p>
   </section>
   <section class="card">
     <div class="gps"><span class="dot" id="dot"></span><span id="gpstext">Localização não compartilhada</span></div>
@@ -175,17 +179,33 @@ $('#d-next').addEventListener('click', () => setDay(addDays(day, 1)));
 $('#d-day').addEventListener('change', e => { if (e.target.value) setDay(e.target.value); });
 $('#d-today').addEventListener('click', () => setDay(data.today));
 
+/* Depósito de onde sai a carga do dia (só aparece com mais de um depósito cadastrado). */
+function renderDepot() {
+  const box = $('#depbox'), sel = $('#dep'), past = day < data.today;
+  box.hidden = !(data.depots && data.depots.length > 1);
+  if (box.hidden || document.activeElement === sel) return;
+  sel.replaceChildren(...data.depots.map(d => h('option', { value: d.id }, d.name)));
+  sel.value = data.depot ? data.depot.id : '';
+  sel.disabled = past;
+  $('#dephint').textContent = past ? 'Dia encerrado.' : (data.depotChosen ? 'Escolhido para ' + dayName(day) + '. ' : 'Depósito padrão do veículo. ') + 'A rota sai daqui e termina aqui.';
+}
+$('#dep').addEventListener('change', async e => {
+  const sel = e.target, id = sel.value; sel.disabled = true;
+  try { await call('depot', { date: day, depotId: id }); say(''); sel.blur(); await load(); }
+  catch (x) { say(x.message); sel.blur(); await load(); }
+});
 function render() {
   const v = data.vehicle, isToday = day === data.today, past = day < data.today, future = day > data.today;
   $('#title').textContent = 'Entregas de ' + dayName(day);
   $('#sub').textContent = v.name + (v.plate ? ' · ' + v.plate : '') + (v.driver ? ' · ' + v.driver : '');
   $('#d-day').value = day; $('#d-today').hidden = isToday;
+  renderDepot();
   const st = data.stops, ok = st.filter(s => s.status === 'entregue').length, nok = st.filter(s => s.status === 'nao_entregue').length, open = st.filter(isOpen);
   $('#counts').replaceChildren(h('div', { class: 'ok' }, h('b', {}, ok), h('span', {}, 'entregues')), h('div', { class: 'warn' }, h('b', {}, nok), h('span', {}, 'não entregues')), h('div', {}, h('b', {}, open.length), h('span', {}, 'pendentes')));
   $('#addbox').hidden = past;
   const box = $('#next'); box.replaceChildren();
   if (!st.length) box.append(h('div', { class: 'card' }, h('div', { class: 'big' }, 'Sem entregas ' + (isToday ? 'hoje' : 'neste dia')), h('p', { class: 'muted' }, past ? 'Não houve entregas planejadas para você neste dia.' : 'Adicione os clientes que vai visitar logo abaixo, ou aguarde o escritório planejar as entregas.')));
-  else if (!open.length) box.append(h('div', { class: 'card' }, h('div', { class: 'big' }, 'Rota concluída'), h('p', { class: 'muted' }, ok + ' entregue' + (ok === 1 ? '' : 's') + (nok ? ' e ' + nok + ' não entregue' + (nok === 1 ? '' : 's') : '') + ' de ' + st.length + '.' + (isToday ? ' Volte ao depósito.' : ''))));
+  else if (!open.length) box.append(h('div', { class: 'card' }, h('div', { class: 'big' }, 'Rota concluída'), h('p', { class: 'muted' }, ok + ' entregue' + (ok === 1 ? '' : 's') + (nok ? ' e ' + nok + ' não entregue' + (nok === 1 ? '' : 's') : '') + ' de ' + st.length + '.' + (isToday ? ' Volte ao depósito' + (data.depots && data.depots.length > 1 && data.depot ? ' ' + data.depot.name : '') + '.' : ''))));
   else if (future) box.append(h('div', { class: 'card' }, h('div', { class: 'big' }, open.length + ' entrega' + (open.length > 1 ? 's' : '') + ' planejada' + (open.length > 1 ? 's' : '')), h('p', { class: 'muted' }, 'Este dia ainda não chegou. Você pode conferir a lista, mudar a ordem e incluir clientes; os registros de entrega ficam liberados no dia.')));
   else {
     const s = open.find(x => x.status === 'em_andamento') || open[0];
@@ -362,7 +382,7 @@ $('#btn-opt').addEventListener('click', async () => {
   try {
     const r = await call('optimize', { date: day });
     const saved = r.beforeKm - r.afterKm, note = $('#optnote');
-    note.textContent = 'Rota otimizada ' + (r.fromGps ? 'a partir de onde você está' : 'a partir do depósito') + ': ' + r.stops + ' paradas, cerca de ' + fmtKm(r.afterKm) +
+    note.textContent = 'Rota otimizada ' + (r.fromGps ? 'a partir de onde você está' : 'a partir do depósito' + (data.depots && data.depots.length > 1 && data.depot ? ' ' + data.depot.name : '')) + ': ' + r.stops + ' paradas, cerca de ' + fmtKm(r.afterKm) +
       (saved > 0.05 ? ' (' + fmtKm(saved) + ' a menos que antes).' : ' (a ordem já era a melhor).') +
       (r.unlocated ? ' ' + r.unlocated + ' sem endereço localizado ficaram no fim.' : '') + (r.fromGps || day !== data.today ? '' : ' Compartilhe a localização para otimizar a partir de onde você está.');
     note.hidden = false; say('');

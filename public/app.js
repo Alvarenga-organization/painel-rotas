@@ -25,7 +25,7 @@ const fmtHour = t => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', 
 let toastT = null;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 4200); }
 
-let S = { vehicles: [], deliveries: [], depot: null, settings: { suffix: '' }, summary: null, geoPending: 0, today: '', stateFrom: '', failReasons: [] };
+let S = { vehicles: [], deliveries: [], depot: null, depots: [], loadDepots: {}, settings: { suffix: '' }, summary: null, geoPending: 0, today: '', stateFrom: '', failReasons: [] };
 let routes = {};
 let gotState = false;
 
@@ -50,17 +50,25 @@ const COLORS = ['#1456d6', '#d9570b', '#128a4f', '#8a3fd1', '#0b8aa6', '#c2185b'
 const colorOf = id => { const i = S.vehicles.findIndex(v => v.id === id); return i < 0 ? '#7b8a96' : COLORS[i % COLORS.length]; };
 const STALE_MS = 120000;
 
+/* ---------------- depósitos ---------------- */
+/* O primeiro é o principal. A carga de um veículo num dia sai do depósito escolhido para o dia, senão do padrão do veículo. */
+const depotById = id => (id && S.depots.find(x => x.id === id)) || null;
+const defaultDepot = v => depotById(v && v.depotId) || S.depots[0] || null;
+const depotOfLoad = (vid, day) => depotById(S.loadDepots[vid + '@' + day]) || defaultDepot(S.vehicles.find(v => v.id === vid));
+const manyDepots = () => S.depots.length > 1;
+const depotPinTxt = dp => (manyDepots() ? 'D' + (S.depots.indexOf(dp) + 1) : 'D');
+
 /* ---------------- mapa ---------------- */
 const map = L.map('map').setView([-15.78, -47.93], 4);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap', referrerPolicy: 'origin' }).addTo(map);
 const gRoutes = L.layerGroup().addTo(map), gDel = L.layerGroup().addTo(map), gPrev = L.layerGroup().addTo(map), gVeh = L.layerGroup().addTo(map);
-let depotMarker = null, fitted = false, lastDelKey = '', lastVehIds = '';
+const depotMarkers = new Map(); let fitted = false, lastDelKey = '', lastVehIds = '';
 const delMarkers = new Map(), vehMarkers = new Map();
 const pinIcon = (txt, color, cls) => L.divIcon({ className: '', html: '<div class="pin ' + (cls || '') + '" style="--c:' + esc(color) + '">' + esc(txt) + '</div>', iconSize: [26, 26], iconAnchor: [13, 13] });
 
 function fitAll() {
   const pts = [];
-  if (S.depot) pts.push([S.depot.lat, S.depot.lng]);
+  S.depots.forEach(dp => pts.push([dp.lat, dp.lng]));
   dayDels().forEach(d => { if (d.geoStatus === 'ok') pts.push([d.lat, d.lng]); });
   if (pts.length) { map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 15 }); fitted = true; }
 }
@@ -78,10 +86,15 @@ async function loadRoutes() {
 }
 
 function renderMap() {
-  if (S.depot) {
-    if (!depotMarker) depotMarker = L.marker([S.depot.lat, S.depot.lng], { icon: pinIcon('D', '#12202b', 'deposito'), zIndexOffset: 500 }).addTo(map).bindTooltip('Depósito');
-    else depotMarker.setLatLng([S.depot.lat, S.depot.lng]);
+  const seenDep = new Set();
+  for (const dp of S.depots) {
+    seenDep.add(dp.id);
+    let m = depotMarkers.get(dp.id);
+    if (!m) { m = L.marker([dp.lat, dp.lng], { zIndexOffset: 500 }).addTo(map); depotMarkers.set(dp.id, m); }
+    m.setLatLng([dp.lat, dp.lng]).setIcon(pinIcon(depotPinTxt(dp), '#12202b', 'deposito'));
+    m.bindTooltip(dp.name + (manyDepots() && dp === S.depots[0] ? ' (principal)' : ''));
   }
+  for (const [id, m] of depotMarkers) if (!seenDep.has(id)) { map.removeLayer(m); depotMarkers.delete(id); }
   const ids = S.vehicles.map(v => v.id).join(',');
   if (ids !== lastVehIds) { lastVehIds = ids; drawRoutes(); }
   const dels = dayDels();
@@ -101,7 +114,7 @@ function renderMap() {
     }
   }
   updateVehicleMarkers();
-  if (!fitted && (S.depot || dels.some(d => d.geoStatus === 'ok'))) fitAll();
+  if (!fitted && (S.depots.length || dels.some(d => d.geoStatus === 'ok'))) fitAll();
 }
 function updateVehicleMarkers() {
   const present = new Set();
@@ -190,6 +203,7 @@ function renderList() {
     box.append(h('div', { class: 'grp', style: '--c:' + colorOf(v.id) },
       h('div', { class: 'grp-h' }, h('h2', {}, v.name + (v.driver ? ' · ' + v.driver : '')),
         h('span', { class: 'meta' }, ok + '/' + ds.length + ' entregues' + (nok ? ' · ' + nok + ' não entregue' + (nok > 1 ? 's' : '') : '') + (r && pend ? ' · ' + fmtKm(r.distanceM / 1000) + ' · ' + fmtMin(r.durationS / 60) : '')),
+        manyDepots() && depotOfLoad(v.id, opDay) ? h('span', { class: 'chip' }, 'Sai de ' + depotOfLoad(v.id, opDay).name) : null,
         own ? h('span', { class: 'chip next', title: '"Otimizar rotas" não mexe nesta rota enquanto houver paradas pendentes montadas pelo motorista.' }, 'Rota montada pelo motorista') : null),
       ds.map(d => deliveryRow(d, colorOf(v.id)))));
   }
@@ -228,12 +242,14 @@ async function selectResult(r, btn) {
   gPrev.clearLayers();
   L.marker([r.lat, r.lng], { icon: pinIcon('?', '#1456d6') }).addTo(gPrev);
   const pv = $('#preview'); pv.hidden = false; pv.textContent = 'Calculando rota a partir do depósito…';
-  if (!S.depot) { pv.textContent = 'Defina o depósito na aba Frota para ver a rota.'; map.flyTo([r.lat, r.lng], 16); return; }
+  /* Com um veículo escolhido, a prévia sai do depósito da carga dele no dia da entrega. */
+  const vid = $('#f-veh').value, dp = vid ? depotOfLoad(vid, $('#f-date').value || opDay) : S.depots[0];
+  if (!dp) { pv.textContent = 'Cadastre o depósito na aba Frota para ver a rota.'; map.flyTo([r.lat, r.lng], 16); return; }
   try {
-    const rt = await api('GET', '/api/route?from=' + S.depot.lat + ',' + S.depot.lng + '&to=' + r.lat + ',' + r.lng);
+    const rt = await api('GET', '/api/route?from=' + dp.lat + ',' + dp.lng + '&to=' + r.lat + ',' + r.lng);
     if (chosen !== r) return;
     L.polyline(rt.geometry, { color: '#1456d6', weight: 5, opacity: 0.85, dashArray: '8 8' }).addTo(gPrev);
-    pv.textContent = 'Do depósito: ' + fmtKm(rt.distanceM / 1000) + ' · ' + fmtMin(rt.durationS / 60) + ' de carro';
+    pv.textContent = 'Do depósito' + (manyDepots() ? ' ' + dp.name : '') + ': ' + fmtKm(rt.distanceM / 1000) + ' · ' + fmtMin(rt.durationS / 60) + ' de carro';
     map.fitBounds(L.latLngBounds(rt.geometry).pad(0.2));
   } catch (e) { pv.textContent = 'Não foi possível calcular a rota agora. ' + e.message; map.flyTo([r.lat, r.lng], 16); }
 }
@@ -333,6 +349,7 @@ function renderFleet() {
       h('div', { class: 'chips', style: 'margin:0' },
         h('span', { class: 'chip' + (v.status === 'em_rota' ? ' next' : '') }, v.active ? (v.status === 'em_rota' ? 'Em rota' : 'Disponível') : 'Fora de serviço'),
         v.updatedAt ? h('span', { class: 'chip' + (stale ? ' warn' : ' ok') }, (stale ? 'Sem sinal ' : 'Sinal ') + ago(v.updatedAt)) : h('span', { class: 'chip' }, 'Ainda sem sinal de GPS')),
+      manyDepots() ? h('p', { class: 'hint' }, 'Depósito padrão: ' + (defaultDepot(v) ? defaultDepot(v).name : '–') + (depotOfLoad(v.id, opDay) !== defaultDepot(v) && depotOfLoad(v.id, opDay) ? ' · em ' + dayLabel(opDay) + ' sai de ' + depotOfLoad(v.id, opDay).name : '')) : null,
       h('p', { class: 'hint' }, (all.length ? all.filter(d => d.status === 'entregue').length + '/' + all.length + ' entregues em ' + dayLabel(opDay) + (r && pend ? ' · ' + fmtKm(r.distanceM / 1000) + ' · ' + fmtMin(r.durationS / 60) : '') : 'Sem entregas em ' + dayLabel(opDay))),
       h('div', { class: 'field' }, h('label', {}, 'Link do motorista (abra no celular dele)'),
         h('div', { class: 'linkbox' }, input, h('button', { class: 'btn small', type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(link); toast('Link copiado.'); } catch (e) { input.select(); toast('Selecionei o link. Use copiar do celular.'); } } }, 'Copiar'))),
@@ -344,14 +361,15 @@ function renderFleet() {
 }
 function startEditVehicle(v) {
   editingVehicle = v; $('#v-name').value = v.name; $('#v-plate').value = v.plate || ''; $('#v-driver').value = v.driver || '';
+  renderVehDepotSelect(); $('#v-depot').value = depotById(v.depotId) ? v.depotId : '';
   $('#vtitle').textContent = 'Editar veículo'; $('#btn-vsave').textContent = 'Salvar alterações'; $('#btn-vcancel').hidden = false; $('#v-name').focus();
   $('#vform').scrollIntoView({ block: 'nearest' });
 }
-function resetVehicleForm() { editingVehicle = null; $('#vform').reset(); $('#vtitle').textContent = 'Novo veículo'; $('#btn-vsave').textContent = 'Cadastrar veículo'; $('#btn-vcancel').hidden = true; }
+function resetVehicleForm() { editingVehicle = null; $('#vform').reset(); $('#v-depot').value = ''; $('#vtitle').textContent = 'Novo veículo'; $('#btn-vsave').textContent = 'Cadastrar veículo'; $('#btn-vcancel').hidden = true; }
 $('#btn-vcancel').addEventListener('click', resetVehicleForm);
 $('#vform').addEventListener('submit', async e => {
   e.preventDefault();
-  const body = { name: $('#v-name').value.trim(), plate: $('#v-plate').value.trim(), driver: $('#v-driver').value.trim() };
+  const body = { name: $('#v-name').value.trim(), plate: $('#v-plate').value.trim(), driver: $('#v-driver').value.trim(), depotId: $('#v-depot').value };
   if (!body.name) return toast('Informe o nome do veículo.');
   try {
     if (editingVehicle) await api('PATCH', '/api/vehicles/' + editingVehicle.id, body); else await api('POST', '/api/vehicles', body);
@@ -359,25 +377,100 @@ $('#vform').addEventListener('submit', async e => {
     resetVehicleForm();
   } catch (err) { toast(err.message); }
 });
+let editingDepot = null;
 $('#sform').addEventListener('submit', async e => {
   e.preventDefault();
+  const name = $('#s-dname').value.trim(), addr = $('#s-depot').value.trim();
+  const ed = editingDepot, moved = !ed || depotPt || addr !== ed.address;
+  if (moved && !addr && !depotPt) return toast('Informe o endereço do depósito ou marque o ponto no mapa.');
+  const body = { name };
+  if (moved) Object.assign(body, { address: addr || 'Ponto marcado no mapa' }, depotPt ? { lat: depotPt.lat, lng: depotPt.lng, label: addr || 'Ponto marcado no mapa' } : {});
   const b = $('#btn-settings'); b.disabled = true; b.textContent = 'Localizando…';
   try {
-    const addr = $('#s-depot').value.trim() || (depotPt ? 'Depósito' : '');
-    const body = { depotAddress: addr, suffix: $('#s-suffix').value.trim() };
-    if (depotPt) Object.assign(body, { depotLat: depotPt.lat, depotLng: depotPt.lng, depotLabel: addr });
-    await api('PUT', '/api/settings', body);
-    depotPt = null; pickDepot = false; gPrev.clearLayers(); $('#btn-depot-pick').textContent = 'Marcar no mapa';
-    toast('Depósito salvo.'); fitted = false;
+    if (ed) await api('PATCH', '/api/depots/' + ed.id, body); else await api('POST', '/api/depots', body);
+    toast(ed ? 'Depósito atualizado.' + (moved ? ' As rotas abertas que saem dele foram refeitas.' : '') : 'Depósito cadastrado.'); fitted = false;
+    resetDepotForm();
   } catch (err) { toast(err.message); } finally { b.disabled = false; b.textContent = 'Salvar e localizar'; }
+});
+function resetDepotForm() {
+  editingDepot = null; depotPt = null; pickDepot = false; gPrev.clearLayers(); $('#sform').reset();
+  $('#btn-depot-pick').textContent = 'Marcar no mapa'; $('#btn-dcancel').hidden = true;
+  $('#deptitle').textContent = S.depots.length ? 'Novo depósito' : 'Depósito (ponto de saída e chegada)';
+  $('#s-status').textContent = S.depots.length ? '' : 'Depósito ainda não definido. Informe o endereço e salve.';
+}
+function startEditDepot(dp) {
+  resetDepotForm(); editingDepot = dp;
+  $('#s-dname').value = dp.name; $('#s-depot').value = dp.address;
+  $('#deptitle').textContent = 'Editar depósito'; $('#btn-dcancel').hidden = false; $('#s-status').textContent = 'Localizado: ' + dp.label;
+  $('#s-dname').focus(); $('#sform').scrollIntoView({ block: 'nearest' });
+}
+$('#btn-dcancel').addEventListener('click', resetDepotForm);
+$('#xform').addEventListener('submit', async e => {
+  e.preventDefault();
+  try { await api('PUT', '/api/settings', { suffix: $('#s-suffix').value.trim() }); toast('Cidade e estado padrão salvos.'); } catch (err) { toast(err.message); }
 });
 function renderSettings() {
   if (!settingsInit && gotState) {
     settingsInit = true;
-    $('#s-depot').value = S.depot ? S.depot.address : ''; $('#s-suffix').value = (S.settings && S.settings.suffix) || '';
-    if (!S.depot) { document.querySelector('#t-veh').click(); }
+    $('#s-suffix').value = (S.settings && S.settings.suffix) || '';
+    resetDepotForm();
+    if (!S.depots.length) { document.querySelector('#t-veh').click(); }
   }
-  $('#s-status').textContent = S.depot ? 'Localizado: ' + S.depot.label : 'Depósito ainda não definido. Informe o endereço e salve.';
+  if (editingDepot && !depotById(editingDepot.id)) resetDepotForm();
+  renderDepots(); renderVehDepotSelect(); renderLoads();
+}
+function renderDepots() {
+  const box = $('#deplist'); box.replaceChildren();
+  if (!S.depots.length) { box.append(h('div', { class: 'empty' }, 'Nenhum depósito cadastrado. Use o formulário abaixo.')); return; }
+  S.depots.forEach((dp, i) => {
+    const users = S.vehicles.filter(v => defaultDepot(v) === dp).map(v => v.name);
+    box.append(h('div', { class: 'dep' },
+      h('div', { class: 'vhead' }, h('h2', {}, (manyDepots() ? depotPinTxt(dp) + ' · ' : '') + dp.name), i === 0 && manyDepots() ? h('span', { class: 'chip next' }, 'Principal') : null),
+      h('div', { class: 'addr' }, dp.label || dp.address),
+      manyDepots() ? h('div', { class: 'hint' }, users.length ? 'Padrão de: ' + users.join(', ') : 'Nenhum veículo tem este como padrão.') : null,
+      h('div', { class: 'inline' },
+        h('button', { class: 'btn small', type: 'button', onclick: () => startEditDepot(dp) }, 'Editar'),
+        i > 0 ? h('button', { class: 'btn small', type: 'button', onclick: () => api('PATCH', '/api/depots/' + dp.id, { main: true }).then(() => toast(dp.name + ' agora é o depósito principal.')).catch(x => toast(x.message)) }, 'Tornar principal') : null,
+        h('button', { class: 'btn small', type: 'button', onclick: () => {
+          const msg = S.depots.length === 1 ? 'Remover o único depósito? Sem depósito não dá para otimizar as rotas.' : 'Remover o depósito ' + dp.name + '? Os veículos e as cargas que saíam dele passam a sair do ' + (i === 0 ? S.depots[1].name : S.depots[0].name) + ' (ou do depósito padrão do veículo).';
+          if (confirm(msg)) api('DELETE', '/api/depots/' + dp.id).catch(x => toast(x.message));
+        } }, 'Remover'))));
+  });
+}
+/* Campo "Depósito padrão" do cadastro de veículo. */
+function renderVehDepotSelect() {
+  const sel = $('#v-depot'), cur = sel.value;
+  $('#v-depot-f').hidden = !manyDepots() && !(editingVehicle && depotById(editingVehicle.depotId));
+  const opts = [['', 'Principal' + (S.depots[0] ? ' (' + S.depots[0].name + ')' : '')], ...S.depots.slice(1).map(dp => [dp.id, dp.name])];
+  const key = JSON.stringify(opts);
+  if (sel.dataset.k === key) return;
+  sel.dataset.k = key;
+  sel.replaceChildren(...opts.map(([id, t]) => h('option', { value: id }, t)));
+  sel.value = opts.some(o => o[0] === cur) ? cur : '';
+}
+/* "Saída das cargas": depósito de cada veículo no dia em operação. */
+function renderLoads() {
+  const box = $('#loadbox'), vs = S.vehicles.filter(v => v.active || dayDels().some(d => d.vehicleId === v.id));
+  box.hidden = !manyDepots() || !vs.length;
+  if (box.hidden) return;
+  const past = opDay < S.today;
+  const key = JSON.stringify([opDay, past, S.depots.map(d => [d.id, d.name]), vs.map(v => [v.id, v.name, v.driver, (depotOfLoad(v.id, opDay) || {}).id, !!S.loadDepots[v.id + '@' + opDay], v.depotId])]);
+  if (box.dataset.k === key || box.contains(document.activeElement)) return; // não troca a lista enquanto alguém escolhe
+  box.dataset.k = key;
+  $('#loadhint').hidden = past;
+  $('#loadlist').replaceChildren(...vs.map(v => {
+    const cur = depotOfLoad(v.id, opDay), def = defaultDepot(v), chosenDay = !!S.loadDepots[v.id + '@' + opDay];
+    const sel = h('select', { 'aria-label': 'Depósito de saída de ' + v.name + ' em ' + dayLabel(opDay), disabled: past,
+      onchange: async e => {
+        const id = e.target.value; e.target.disabled = true;
+        try { await api('PUT', '/api/loads', { vehicleId: v.id, date: opDay, depotId: id }); toast('A carga de ' + v.name + ' em ' + dayLabel(opDay) + ' sai de ' + depotById(id).name + '.'); }
+        catch (x) { toast(x.message); e.target.value = cur ? cur.id : ''; }
+        finally { e.target.disabled = past; e.target.blur(); }
+      } }, ...S.depots.map(dp => h('option', { value: dp.id }, dp.name + (dp === def ? ' (padrão)' : ''))));
+    sel.value = cur ? cur.id : '';
+    return h('div', { class: 'load', style: '--c:' + colorOf(v.id) },
+      h('div', {}, h('div', { class: 'who' }, v.name + (v.driver ? ' · ' + v.driver : '')), chosenDay ? h('div', { class: 'hint' }, 'Escolhido para este dia') : null), sel);
+  }));
 }
 
 let pickDepot = false, depotPt = null;
