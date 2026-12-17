@@ -73,6 +73,7 @@ Restaurar também salva o estado atual como backup, então dá para desfazer. De
 | `TOMTOM_DAILY_LIMIT` / `ORS_DAILY_LIMIT` | Máximo de consultas por dia a cada serviço (padrão 2000 e 400). Passou disso, o sistema volta para o OpenStreetMap e para o cálculo local, sem cobrança | `2000` |
 | `A3_TOKEN` | Opcional. Token da API da A3 Rastreadores, para ver os veículos pelo rastreador. Nunca coloque o token no código. Veja "Rastreador A3" | (token enviado pela A3) |
 | `A3_URL` / `A3_EVERY_MS` | Opcional. Endereço da API da A3 e intervalo entre consultas (padrão 30000 = 30 s) | `30000` |
+| `ESRI_API_KEY` | Opcional. Chave do ArcGIS Location Platform (Esri), com foto de satélite mais nítida que a da TomTom. Veja "Satélite" | `AAPT...` |
 | `SATELITE_URL` / `SATELITE_LIMITE_DIA` | Opcional. Outro fornecedor de imagens de satélite, com `{z}`, `{x}` e `{y}` no endereço, e o máximo de imagens por dia (padrão 10000) | `https://.../{z}/{y}/{x}?token=...` |
 | `GOOGLE_MAPS_KEY` | Opcional. Chave da Geocoding API do Google para localizar clientes com mais precisão | `AIza...` |
 | `COUNTRY_CODES` | Limita a busca ao país (padrão `br`) | `br` |
@@ -82,6 +83,8 @@ Com banco, as alterações são gravadas no máximo a cada 4 segundos (`SAVE_EVE
 
 ## Satélite
 Com a `TOMTOM_API_KEY` cadastrada, o mapa ganha o botão **Mapa | Satélite**. O satélite mostra a imagem com os nomes dos lugares por cima, sem desenhar as ruas, e ajuda a marcar o ponto exato de um cliente. A chave precisa ter o **Map Display API** ativado no site do TomTom; sem isso, o painel avisa e volta para o mapa. As imagens passam pelo servidor, então a chave não aparece no navegador. A data e a nitidez das imagens variam por região.
+
+**Foto mais nítida (Esri):** crie uma conta em location.arcgis.com, crie uma chave de API com permissão para **Basemaps** e cadastre em `ESRI_API_KEY`. A foto passa a vir da Esri, com os nomes da TomTom por cima. Onde a Esri não tiver imagem, ou se a chave falhar, o painel usa a foto da TomTom.
 
 ## Rastreador A3 (posição dos veículos sem depender do celular)
 Cadastre o token na variável `A3_TOKEN` e reinicie o app. A cada 30 segundos o servidor consulta a A3 e liga cada posição ao veículo de **mesma placa** (com ou sem traço). Placas que não estão na Frota são ignoradas.
