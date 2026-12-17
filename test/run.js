@@ -75,6 +75,11 @@ const fake = http.createServer((req, res) => {
     if (fake.a3status) { res.statusCode = fake.a3status; return res.end('{}'); }
     return res.end(JSON.stringify(fake.a3 || []));
   }
+  if (/^\/tomtom\/map\//.test(u.pathname)) {
+    fake.satLog = (fake.satLog || []).concat(req.url);
+    if (fake.satDenied) { res.statusCode = 403; return res.end('{}'); }
+    res.setHeader('Content-Type', /sat/.test(u.pathname) ? 'image/jpeg' : 'image/png'); return res.end('IMAGEM');
+  }
   let mt;
   if ((mt = u.pathname.match(/^\/tomtom\/search\/2\/geocode\/(.+)\.json$/))) {
     const q = decodeURIComponent(mt[1]); fake.ttlog = (fake.ttlog || []).concat({ q, key: u.searchParams.get('key'), country: u.searchParams.get('countrySet') });
@@ -525,6 +530,11 @@ const fetch = async (url, opt = {}) => {
       assert.strictEqual(o.status, 200); assert.strictEqual(o.body.engine, 'local'); assert.match(o.body.engineError, /500/); ok('OpenRouteService fora do ar: usa o cálculo local e avisa');
 
       const ttok = tst.vehicles.find(v => v.id === va.id).token, yest = addDays(tst.today, -1);
+      let sat = await fetch(tb + '/tiles/sat/15/11700/18500'); assert.strictEqual(sat.status, 200); assert.strictEqual(sat.headers.get('content-type'), 'image/jpeg'); assert.strictEqual(await sat.text(), 'IMAGEM');
+      assert.strictEqual((await fetch(tb + '/tiles/nomes/15/11700/18500')).status, 200); assert.match(fake.satLog[0], /\/map\/1\/tile\/sat\/main\/15\/11700\/18500\.jpg\?key=/); assert.match(fake.satLog[1], /hybrid\/main/);
+      for (const p of ['sat/25/1/1', 'sat/2/9/1', 'x/1/1/1', 'sat/1/1/..%2f..']) assert.strictEqual((await fetch(tb + '/tiles/' + p)).status, 404, p);
+      assert.strictEqual((await rawFetch(tb + '/tiles/sat/1/1/1', { redirect: 'manual' })).status, 302); assert.strictEqual((await tcall('GET', '/api/state')).body.satellite, true);
+      fake.satDenied = true; sat = await fetch(tb + '/tiles/sat/1/1/1'); fake.satDenied = false; assert.strictEqual(sat.status, 502); assert.match((await sat.json()).error, /Map Display API/); ok('satélite passa pelo servidor sem mostrar a chave e avisa se ela não libera imagens');
       const tdv = (a, b) => fetch(tb + '/api/driver/' + ttok + '/' + a, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(x => x.status);
       await tcall('PATCH', '/api/deliveries/' + dl.T2, { vehicleId: va.id });
       assert.strictEqual(await tdv('position', { lat: -22.785, lng: -50.205, acc: 10 }), 200);
@@ -742,6 +752,23 @@ const fetch = async (url, opt = {}) => {
       assert.strictEqual((await call('PATCH', '/api/users/' + uChefe.id, { role: 'motorista', vehicleId: v1.id })).status, 400); assert.strictEqual((await call('DELETE', '/api/users/' + uChefe.id)).status, 400); ok('o único administrador não pode ser removido nem rebaixado');
       const b2 = await loginAt(base, 'Beto', 'senha-do-beto'); await rawFetch(base + '/api/logout', { method: 'POST', headers: { Cookie: b2.cookie } }); assert.strictEqual((await rawFetch(base + '/api/me', { headers: { Cookie: b2.cookie } })).status, 401); ok('sair encerra o acesso');
       const burst = await Promise.all(Array.from({ length: 12 }, () => loginAt(base, 'Beto', 'chute'))); assert.ok(burst.filter(x => x.status === 401).length <= 5 && burst.some(x => x.status === 429)); assert.strictEqual((await loginAt(base, 'Beto', 'senha-do-beto')).status, 429); ok('muitas senhas erradas travam o login por um tempo');
+      // consulta: vê, mas não altera nada
+      assert.strictEqual((await call('POST', '/api/users', { login: 'Visita', password: 'senha-visita', role: 'consulta', vehicleId: v1.id })).status, 201);
+      const vis = await loginAt(base, 'visita', 'senha-visita'); assert.strictEqual(vis.body.home, '/');
+      const vf = (m, p, b) => rawFetch(base + p, { method: m, redirect: 'manual', headers: { Cookie: vis.cookie }, body: b ? JSON.stringify(b) : undefined });
+      assert.strictEqual((await vf('GET', '/')).status, 200);
+      for (const p of ['/api/state', '/api/routes', '/api/clients/map', '/api/clients/search?q=a', '/api/report?from=2026-01-01&to=2026-01-02', '/api/deliveries?from=2026-01-01&to=2026-01-02']) assert.strictEqual((await vf('GET', p)).status, 200, p);
+      const vs = await (await vf('GET', '/api/state')).json(); assert.strictEqual(vs.readOnly, true); assert.ok(vs.vehicles.length && vs.vehicles.every(v => v.token === undefined)); assert.ok(!JSON.stringify(vs).includes(tok));
+      const before = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8'), writes = [...new Set([...before.matchAll(/p === '(\/api\/[a-z/-]+)' && m === '(POST|PUT|PATCH|DELETE)'/g)].map(x => x[2] + ' ' + x[1]))]; assert.ok(writes.length >= 15);
+      const snap = JSON.stringify((await call('GET', '/api/state')).body.deliveries);
+      for (const w of writes.concat('PATCH /api/vehicles/' + v1.id, 'DELETE /api/vehicles/' + v1.id, 'DELETE /api/deliveries/' + first.id, 'PATCH /api/users/' + uChefe.id, 'GET /api/users', 'GET /api/geocode?q=rua', 'GET /api/driver/' + tok, 'POST /api/driver/' + tok + '/deliver', 'POST /api/driver/' + tok + '/depot')) { const [m, p] = w.split(' '); assert.strictEqual((await vf(m, p, m === 'GET' ? null : {})).status, 403, w); }
+      assert.strictEqual(JSON.stringify((await call('GET', '/api/state')).body.deliveries), snap); assert.strictEqual((await vf('GET', '/m/' + tok)).headers.get('location'), '/'); ok('usuário de consulta vê o painel e não consegue alterar nada (' + writes.length + ' ações testadas)');
+      {
+        const ac = new AbortController(), rs = await rawFetch(base + '/api/events', { headers: { Cookie: vis.cookie }, signal: ac.signal }), rd = rs.body.getReader(), dec = new TextDecoder(); let buf = '';
+        const until = async n => { while ((buf.match(/event: state/g) || []).length < n) buf += dec.decode((await rd.read()).value); };
+        await until(1); await call('PATCH', '/api/vehicles/' + v1.id, { driver: 'Carlos' }); await until(2); await wait(100); ac.abort(); assert.ok(!buf.includes(tok)); ok('consulta acompanha ao vivo sem receber o link dos motoristas');
+      }
+
       // acesso vencido, e os usuários continuam depois de reiniciar
       const udir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotasu-')), uport = port + 800, ub = 'http://localhost:' + uport;
       const run = env => spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: uport, DATA_DIR: udir, ...env }, stdio: ['ignore', 'ignore', 'ignore'] });

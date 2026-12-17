@@ -16,7 +16,7 @@
     <div class="brand">
       <h1>Painel de Rotas</h1>
       <span class="conn" id="conn" data-s="wait"><i></i><span id="connt">Conectando…</span></span>
-      <span class="me"><b id="who"></b><button class="btn small" id="btn-logout" type="button">Sair</button></span>
+      <span class="me"><b id="who"></b><span class="chip" id="rochip" hidden>Só consulta</span><button class="btn small" id="btn-logout" type="button">Sair</button></span>
     </div>
     <dl class="kpis" id="kpis"></dl>
   </header>
@@ -32,7 +32,7 @@
           <button class="btn small" id="day-next" type="button" aria-label="Dia seguinte">▶</button>
           <button class="btn small" id="day-today" type="button">Hoje</button>
         </div>
-        <button class="btn primary" id="btn-opt" type="button">Otimizar rotas</button>
+        <button class="edit btn primary" id="btn-opt" type="button">Otimizar rotas</button>
         <span class="hint" id="optnote"></span>
         <button class="linkbtn" id="late" type="button" hidden></button>
       </div>
@@ -42,23 +42,23 @@
     <aside class="side">
       <div class="tabs" role="tablist">
         <button role="tab" id="t-del" aria-selected="true" aria-controls="p-del" type="button">Entregas</button>
-        <button role="tab" id="t-plan" aria-selected="false" aria-controls="p-plan" type="button">Planejar</button>
+        <button class="edit" role="tab" id="t-plan" aria-selected="false" aria-controls="p-plan" type="button">Planejar</button>
         <button role="tab" id="t-week" aria-selected="false" aria-controls="p-week" type="button">Semana</button>
         <button role="tab" id="t-res" aria-selected="false" aria-controls="p-res" type="button">Resultados</button>
-        <button role="tab" id="t-imp" aria-selected="false" aria-controls="p-imp" type="button">Clientes</button>
+        <button class="edit" role="tab" id="t-imp" aria-selected="false" aria-controls="p-imp" type="button">Clientes</button>
         <button role="tab" id="t-cmap" aria-selected="false" aria-controls="p-cmap" type="button">Mapa de clientes</button>
         <button role="tab" id="t-veh" aria-selected="false" aria-controls="p-veh" type="button">Frota</button>
-        <button role="tab" id="t-users" aria-selected="false" aria-controls="p-users" type="button">Usuários</button>
+        <button class="edit" role="tab" id="t-users" aria-selected="false" aria-controls="p-users" type="button">Usuários</button>
       </div>
 
       <div class="panel" id="p-del" role="tabpanel" aria-labelledby="t-del">
         <div class="summary" id="summary" hidden></div>
-        <div class="card" id="loadbox" hidden>
+        <div class="edit card" id="loadbox" hidden>
           <h3>Saída das cargas</h3>
           <p class="hint" id="loadhint">De qual depósito sai a carga de cada veículo neste dia. O "Otimizar rotas" divide as entregas pelo depósito mais perto de cada uma. O motorista também pode mudar pelo celular.</p>
           <div id="loadlist" class="loads"></div>
         </div>
-        <details class="add" id="addbox" open>
+        <details class="edit add" id="addbox" open>
           <summary id="addsum">Nova entrega</summary>
           <form class="form" id="dform" autocomplete="off">
             <div class="field ac"><label for="f-client">Cliente (código ou nome)</label>
@@ -84,7 +84,7 @@
           </form>
         </details>
         <div id="dlist"></div>
-        <div class="card" id="dayend">
+        <div class="edit card" id="dayend">
           <h3>Fechar o dia</h3>
           <p class="hint">Entregas concluídas (entregues e não entregues) nunca são apagadas: elas formam o histórico do Planejado x Realizado.</p>
           <div class="inline wrap">
@@ -125,7 +125,7 @@
           <h2 id="wk-title" style="flex:1;text-align:center"></h2>
           <button class="btn small" id="wk-next" type="button" aria-label="Semana seguinte">▶</button>
         </div>
-        <p class="hint">Distribua as entregas pelos dias da semana. Só entregas ainda não concluídas mudam de dia; ao mudar, saem da rota do dia antigo. Depois abra o dia e use "Otimizar rotas".</p>
+        <p class="hint edit">Distribua as entregas pelos dias da semana. Só entregas ainda não concluídas mudam de dia; ao mudar, saem da rota do dia antigo. Depois abra o dia e use "Otimizar rotas".</p>
         <div class="card movebar" id="wk-movebar" hidden>
           <span id="wk-selcount"></span>
           <div class="inline"><input type="date" id="wk-to" aria-label="Mover para o dia"><button class="btn small primary" id="wk-move" type="button">Mover</button><button class="btn small" id="wk-clearsel" type="button">Limpar seleção</button></div>
@@ -226,12 +226,12 @@
       </div>
 
       <div class="panel" id="p-users" role="tabpanel" aria-labelledby="t-users" hidden>
-        <p class="hint">Cada pessoa entra com o próprio login. O acesso vale 7 dias; depois, é preciso entrar de novo. O motorista só vê as entregas do veículo dele.</p>
+        <p class="hint">Cada pessoa entra com o próprio login. O acesso vale 7 dias; depois, é preciso entrar de novo. O motorista só vê as entregas do veículo dele; quem é de consulta vê o painel, mas não altera nada.</p>
         <div id="ulist" style="display:grid;gap:10px"></div>
         <form class="card" id="uform" autocomplete="off">
           <h3 id="utitle">Novo usuário</h3>
           <div class="field"><label for="u-login">Login</label><input id="u-login" maxlength="60" autocapitalize="none" autocomplete="off" required></div>
-          <div class="field"><label for="u-role">Tipo</label><select id="u-role"><option value="motorista">Motorista</option><option value="admin">Administrador (vê tudo)</option></select></div>
+          <div class="field"><label for="u-role">Tipo</label><select id="u-role"><option value="motorista">Motorista</option><option value="consulta">Consulta (vê tudo, não altera nada)</option><option value="admin">Administrador (vê e altera tudo)</option></select></div>
           <div class="field" id="u-veh-f"><label for="u-veh">Veículo</label><select id="u-veh"></select></div>
           <div class="field"><label for="u-pass">Senha</label><input id="u-pass" type="password" maxlength="200" autocomplete="new-password" required><span class="hint" id="u-passhint">Pelo menos 8 caracteres.</span></div>
           <div class="inline"><button class="btn primary" type="submit" id="btn-usave" style="flex:1">Criar usuário</button><button class="btn" type="button" id="btn-ucancel" hidden>Cancelar</button></div>
@@ -244,20 +244,20 @@
           <p class="hint">O primeiro é o principal. Cada veículo sai do seu depósito padrão; num dia específico, a carga pode sair de outro (em "Saída das cargas", na aba Entregas, ou pelo motorista no celular).</p>
           <div id="deplist" class="deps"></div>
         </div>
-        <form class="card" id="sform" autocomplete="off">
+        <form class="edit card" id="sform" autocomplete="off">
           <h3 id="deptitle">Novo depósito</h3>
           <div class="field"><label for="s-dname">Nome</label><input id="s-dname" maxlength="60" placeholder="Ex.: Matriz, Filial Assis"></div>
           <div class="field"><label for="s-depot">Endereço do depósito</label><input id="s-depot" maxlength="300" placeholder="Rua, número, bairro, cidade"></div>
           <p class="hint" id="s-status"></p>
           <div class="inline"><button class="btn primary" type="submit" id="btn-settings" style="flex:1">Salvar e localizar</button><button class="btn" type="button" id="btn-depot-pick">Marcar no mapa</button><button class="btn" type="button" id="btn-dcancel" hidden>Cancelar</button></div>
         </form>
-        <form class="card" id="xform" autocomplete="off">
+        <form class="edit card" id="xform" autocomplete="off">
           <div class="field"><label for="s-suffix">Cidade e estado padrão da busca de endereços (opcional)</label><input id="s-suffix" maxlength="100" placeholder="Ex.: Contagem, MG">
             <span class="hint">Acrescentado à busca de todos os endereços. Ajuda quando a planilha não traz cidade.</span></div>
           <div><button class="btn small" type="submit">Salvar</button></div>
         </form>
         <div id="vlist" style="display:grid;gap:10px"></div>
-        <form class="card" id="vform" autocomplete="off">
+        <form class="edit card" id="vform" autocomplete="off">
           <h3 id="vtitle">Novo veículo</h3>
           <div class="field"><label for="v-name">Nome</label><input id="v-name" maxlength="40" placeholder="Ex.: Van 1"></div>
           <div class="two">

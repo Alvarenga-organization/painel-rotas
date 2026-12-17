@@ -76,7 +76,7 @@ let saveTimer = null, saving = null, dirty = false, saveProblem = '';
 function setSaveProblem(msg) {
   if (msg === saveProblem) return;
   saveProblem = msg;
-  broadcast('state', publicState());
+  sendState();
 }
 /* Outra cópia do app gravou no banco depois de nós: em vez de sobrescrever, adota o que está no banco. */
 async function reloadFromStore() {
@@ -86,7 +86,7 @@ async function reloadFromStore() {
   migrate();
   clientQ.length = 0;
   resumePending();
-  broadcast('state', publicState()); broadcast('routes', { at: Date.now() });
+  sendState(); broadcast('routes', { at: Date.now() });
 }
 async function flush() {
   if (saving) { dirty = true; return saving; }
@@ -130,9 +130,16 @@ function publicState() {
     geoPending: db.deliveries.filter(d => d.geoStatus === 'pendente' && !d.clientId).length + db.clients.filter(c => c.geoStatus === 'pendente').length,
     clientCount: db.clients.length, clientFailed: db.clients.filter(c => c.geoStatus === 'falhou').length,
     tomtom: !!TOMTOM_KEY, reloc, relocLeft: TOMTOM_KEY ? db.clients.filter(relocEligible).length : 0,
-    tracker: trk,
+    tracker: trk, satellite: satOn(),
     storageWarning: store.temporary ? 'Os dados estão num arquivo temporário e serão APAGADOS quando o servidor reiniciar. Configure a variável DATABASE_URL (veja o README).' : saveProblem
   };
+}
+/* Quem só consulta não recebe o endereço da página dos motoristas. */
+function viewState() { const s = publicState(); return { ...s, readOnly: true, vehicles: s.vehicles.map(({ token, ...v }) => v) }; }
+const stateMsg = s => 'event: state\ndata: ' + JSON.stringify(s) + '\n\n';
+function sendState() {
+  let full = null, view = null;
+  for (const res of clients) res.write(res.readOnly ? (view = view || stateMsg(viewState())) : (full = full || stateMsg(publicState())));
 }
 function broadcast(type, data) {
   const msg = 'event: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n';
@@ -141,7 +148,7 @@ function broadcast(type, data) {
 function changed() {
   persist();
   if (bcastTimer) return;
-  bcastTimer = setTimeout(() => { bcastTimer = null; broadcast('state', publicState()); }, 120);
+  bcastTimer = setTimeout(() => { bcastTimer = null; sendState(); }, 120);
 }
 setInterval(() => {
   for (const res of clients) {
@@ -240,7 +247,7 @@ function readBody(req, limit = 8e6) {
 async function setupUsers() {
   if (!db.users.length) for (const u of FIRST_USERS) {
     if (db.users.some(x => Users.loginKey(x.login) === Users.loginKey(u.login))) continue;
-    db.users.push(await Users.newUser({ ...u, role: u.plate ? 'motorista' : 'admin' }, uid()));
+    db.users.push(await Users.newUser({ ...u, ...(Users.loginKey(u.plate) === 'consulta' ? { role: 'consulta', plate: '' } : { role: u.plate ? 'motorista' : 'admin' }) }, uid()));
     persist();
   }
   for (const r of RESET_USERS) {
@@ -258,7 +265,7 @@ function vehicleOf(u) {
   return db.vehicles.find(v => v.id === u.vehicleId) || (!u.vehicleId && u.plate && db.vehicles.find(v => A3.plateKey(v.plate) === A3.plateKey(u.plate))) || null;
 }
 /* Página inicial de cada um: o painel ou as entregas do próprio veículo. */
-function homeOf(u) { if (u.role === 'admin') return '/'; const v = vehicleOf(u); return v ? '/m/' + v.token : ''; }
+function homeOf(u) { if (u.role === 'admin' || u.role === 'consulta') return '/'; const v = vehicleOf(u); return v ? '/m/' + v.token : ''; }
 const userView = u => ({ id: u.id, login: u.login, role: u.role, vehicleId: (vehicleOf(u) || {}).id || '', active: u.active, lastLogin: u.lastLogin, sessions: Object.values(db.sessions).filter(x => x.userId === u.id && x.exp > Date.now()).length });
 const jsonCookie = (res, cookie, body) => { res.setHeader('Set-Cookie', cookie); return json(res, 200, body); };
 async function login(req, res) {
@@ -285,7 +292,7 @@ async function usersApi(req, res, p, ses) {
   const others = u => db.users.some(x => x !== u && x.role === 'admin' && x.active);
   const goodPassword = v => { const s = typeof v === 'string' ? v : ''; if (s.length < Users.MIN_PASSWORD || s.length > 200) throw new HttpError(400, 'A senha precisa ter pelo menos ' + Users.MIN_PASSWORD + ' caracteres.'); return s; };
   const role = (b, old) => {
-    const r = b.role === 'admin' ? 'admin' : b.role === 'motorista' ? 'motorista' : old || 'motorista', vid = str(b.vehicleId, 40);
+    const r = ['admin', 'motorista', 'consulta'].includes(b.role) ? b.role : old || 'motorista', vid = str(b.vehicleId, 40);
     if (r === 'motorista' && vid && !db.vehicles.some(v => v.id === vid)) throw new HttpError(400, 'Veículo não encontrado.');
     return { role: r, vehicleId: r === 'motorista' ? vid : '', plate: '' };
   };
@@ -1418,8 +1425,11 @@ function newDelivery(row, now) {
   }
   return d;
 }
+const VIEWER_READS = ['/api/events', '/api/state', '/api/routes', '/api/deliveries', '/api/report', '/api/clients/map', '/api/clients/search'];
 async function adminApi(req, res, url, p, ses) {
-  const m = req.method;
+  const m = req.method, viewer = ses.user.role === 'consulta';
+  /* Consulta: só estas leituras. Qualquer outra coisa, inclusive o que for criado no futuro, é recusada. */
+  if (viewer && !(m === 'GET' && VIEWER_READS.includes(p))) throw new HttpError(403, 'Seu acesso é só para consulta.');
   if (p === '/api/users' || p.startsWith('/api/users/')) return usersApi(req, res, p, ses);
   let mm;
   if (p === '/api/events' && m === 'GET') {
@@ -1427,11 +1437,12 @@ async function adminApi(req, res, url, p, ses) {
     res.write('retry: 3000\n\n');
     res.sessionKey = ses.key;
     clients.add(res);
-    res.write('event: state\ndata: ' + JSON.stringify(publicState()) + '\n\n');
+    res.readOnly = viewer;
+    res.write(stateMsg(viewer ? viewState() : publicState()));
     req.on('close', () => clients.delete(res));
     return;
   }
-  if (p === '/api/state' && m === 'GET') return json(res, 200, publicState());
+  if (p === '/api/state' && m === 'GET') return json(res, 200, viewer ? viewState() : publicState());
   if (p === '/api/routes' && m === 'GET') {
     /* Rotas de um dia, por veículo. */
     const day = dayParam(url.searchParams.get('date')), out = {};
@@ -1905,8 +1916,36 @@ setInterval(() => {
   lastDay = t;
   if (pruneRoutes() + Users.pruneSessions(db)) persist();
   refreshVehicleStatus();
-  broadcast('state', publicState()); // o painel e os motoristas passam a ver o dia novo
+  sendState(); // o painel e os motoristas passam a ver o dia novo
 }, 60000).unref();
+
+/* ---------------- imagens de satélite ---------------- */
+/* As imagens passam pelo servidor para a chave não aparecer no navegador.
+   Padrão: TomTom, com a mesma TOMTOM_API_KEY. SATELITE_URL troca o fornecedor (modelo com {z}, {x} e {y}). */
+const SAT_URL = process.env.SATELITE_URL || '';
+const SAT_DAILY = envNum('SATELITE_LIMITE_DIA', 10000);
+const satOn = () => !!(SAT_URL || TOMTOM_KEY);
+const satUse = { day: '', n: 0 };
+async function satTile(res, p) {
+  const mm = p.match(/^\/tiles\/(sat|nomes)\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})$/);
+  if (!mm || !satOn() || (mm[1] === 'nomes' && SAT_URL)) throw new HttpError(404, 'Não encontrado.');
+  const [z, x, y] = mm.slice(2).map(Number);
+  if (z > 19 || x >= 2 ** z || y >= 2 ** z) throw new HttpError(404, 'Não encontrado.');
+  const day = today(); if (satUse.day !== day) Object.assign(satUse, { day, n: 0 });
+  if (satUse.n >= SAT_DAILY) throw new HttpError(429, 'O limite de imagens de satélite de hoje acabou. Amanhã volta.');
+  satUse.n++;
+  const src = SAT_URL ? SAT_URL.replace('{z}', z).replace('{x}', x).replace('{y}', y)
+    : TOMTOM_URL + '/map/1/tile/' + (mm[1] === 'sat' ? 'sat/main/' : 'hybrid/main/') + z + '/' + x + '/' + y + (mm[1] === 'sat' ? '.jpg' : '.png') + '?key=' + encodeURIComponent(TOMTOM_KEY);
+  let r;
+  try { r = await fetch(src, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000) }); } catch (e) { throw new HttpError(502, 'O serviço de satélite não respondeu.'); }
+  if (r.status === 401 || r.status === 403) throw new HttpError(502, SAT_URL ? 'O serviço de satélite recusou a chave.' : 'A chave do TomTom não libera imagens de satélite. Ative o "Map Display API" na chave, no site do TomTom.');
+  if (r.status === 429) throw new HttpError(429, 'O serviço de satélite atingiu o limite de uso. Tente mais tarde.');
+  const type = String(r.headers.get('content-type') || '').split(';')[0];
+  if (!r.ok || !/^image\/(jpeg|jpg|png|webp)$/.test(type)) throw new HttpError(r.status === 404 ? 404 : 502, 'Imagem de satélite indisponível neste ponto.');
+  const buf = Buffer.from(await r.arrayBuffer());
+  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'private, max-age=86400' });
+  res.end(buf);
+}
 
 /* ---------------- arquivos estáticos ---------------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
@@ -1938,7 +1977,10 @@ const server = http.createServer(async (req, res) => {
       return go(p === '/' ? '/login' : '/login?expirou');
     }
     if (p === '/api/me' && req.method === 'GET') return json(res, 200, { login: ses.user.login, role: ses.user.role, exp: ses.exp });
-    if (ses.user.role !== 'admin') {
+    if (ses.user.role === 'consulta') {
+      if (d) throw new HttpError(403, 'Seu acesso é só para consulta.');
+      if (m) return go('/');
+    } else if (ses.user.role !== 'admin') {
       const v = vehicleOf(ses.user);
       if (d && v && d[1] === v.token) return await driverApi(req, res, d[1], d[2], url);
       if (p.startsWith('/api/')) throw new HttpError(403, 'Seu usuário não tem acesso a isto.');
@@ -1947,6 +1989,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (m && req.method === 'GET') return sendFile(res, 'motorista.html');
     if (d) return await driverApi(req, res, d[1], d[2], url);
+    if (p.startsWith('/tiles/') && req.method === 'GET') return await satTile(res, p);
     if (p.startsWith('/api/')) return await adminApi(req, res, url, p, ses);
     if (req.method !== 'GET') throw new HttpError(405, 'Método não permitido.');
     return sendFile(res, p === '/' ? 'index.html' : p.slice(1));

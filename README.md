@@ -64,7 +64,7 @@ Restaurar também salva o estado atual como backup, então dá para desfazer. De
 | Variável | Para quê | Exemplo |
 |---|---|---|
 | `DATABASE_URL` | Banco Postgres onde ficam os dados. Sem ela, os dados ficam no arquivo `data/data.json` | `postgresql://postgres.xxx:senha@...pooler.supabase.com:5432/postgres` |
-| `USUARIOS_INICIAIS` | Usuários criados na primeira vez que o app sobe, separados por `;`. `login:senha` é administrador; `login:senha:PLACA` é o motorista do veículo com essa placa. Depois disso, vale o que está na aba **Usuários** | `Master:senha-forte; Maria:outra-senha:ABC1D23` |
+| `USUARIOS_INICIAIS` | Usuários criados na primeira vez que o app sobe, separados por `;`. `login:senha` é administrador; `login:senha:PLACA` é o motorista do veículo com essa placa; `login:senha:consulta` só vê. Depois disso, vale o que está na aba **Usuários** | `Master:senha-forte; Maria:outra-senha:ABC1D23` |
 | `REDEFINIR_SENHA` | Só para quem esqueceu a senha: `login:senhanova`. Reinicie, entre e apague a variável | `Master:nova-senha` |
 | `CONTACT_EMAIL` | Seu e-mail, exigido pelo serviço gratuito de busca de endereços | `voce@empresa.com.br` |
 | `DATA_DIR` | Só sem banco: pasta do arquivo de dados, num disco persistente | `/var/data` |
@@ -73,11 +73,15 @@ Restaurar também salva o estado atual como backup, então dá para desfazer. De
 | `TOMTOM_DAILY_LIMIT` / `ORS_DAILY_LIMIT` | Máximo de consultas por dia a cada serviço (padrão 2000 e 400). Passou disso, o sistema volta para o OpenStreetMap e para o cálculo local, sem cobrança | `2000` |
 | `A3_TOKEN` | Opcional. Token da API da A3 Rastreadores, para ver os veículos pelo rastreador. Nunca coloque o token no código. Veja "Rastreador A3" | (token enviado pela A3) |
 | `A3_URL` / `A3_EVERY_MS` | Opcional. Endereço da API da A3 e intervalo entre consultas (padrão 30000 = 30 s) | `30000` |
+| `SATELITE_URL` / `SATELITE_LIMITE_DIA` | Opcional. Outro fornecedor de imagens de satélite, com `{z}`, `{x}` e `{y}` no endereço, e o máximo de imagens por dia (padrão 10000) | `https://.../{z}/{y}/{x}?token=...` |
 | `GOOGLE_MAPS_KEY` | Opcional. Chave da Geocoding API do Google para localizar clientes com mais precisão | `AIza...` |
 | `COUNTRY_CODES` | Limita a busca ao país (padrão `br`) | `br` |
 | `TIMEZONE` | Fuso usado para saber qual é o dia de hoje (padrão `America/Sao_Paulo`) | `America/Manaus` |
 
 Com banco, as alterações são gravadas no máximo a cada 4 segundos (`SAVE_EVERY_MS`). Sem banco e sem disco persistente, os dados são apagados a cada atualização do aplicativo.
+
+## Satélite
+Com a `TOMTOM_API_KEY` cadastrada, o mapa ganha o botão **Mapa | Satélite**. O satélite mostra a imagem com os nomes das ruas por cima e ajuda a marcar o ponto exato de um cliente. A chave precisa ter o **Map Display API** ativado no site do TomTom; sem isso, o painel avisa e volta para o mapa. As imagens passam pelo servidor, então a chave não aparece no navegador. A data e a nitidez das imagens variam por região.
 
 ## Rastreador A3 (posição dos veículos sem depender do celular)
 Cadastre o token na variável `A3_TOKEN` e reinicie o app. A cada 30 segundos o servidor consulta a A3 e liga cada posição ao veículo de **mesma placa** (com ou sem traço). Placas que não estão na Frota são ignoradas.
@@ -91,7 +95,7 @@ Cadastre o token na variável `A3_TOKEN` e reinicie o app. A cada 30 segundos o 
 
 ## Usuários e login
 Nada abre sem login: nem o painel, nem a página do motorista.
-- **Administrador:** vê e altera tudo. **Motorista:** só as entregas do veículo dele; o link de outro veículo não abre.
+- **Administrador:** vê e altera tudo. **Motorista:** só as entregas do veículo dele; o link de outro veículo não abre. **Consulta:** vê o mapa, as entregas, a semana, os resultados, os clientes e a frota, mas não altera nada; o servidor recusa qualquer alteração, não é só a tela que esconde os botões.
 - **O acesso vale 7 dias a partir do login**, mesmo com uso diário. Depois, é preciso entrar de novo.
 - Na aba **Usuários**, o administrador cria, bloqueia e remove usuários, troca senhas e encerra os acessos de um celular perdido. Trocar a senha também tira os aparelhos que estavam dentro.
 - O login não diferencia maiúsculas nem acentos; a senha diferencia. Depois de 5 senhas erradas, o login espera 1 minuto, e o tempo dobra a cada novo erro, até 15 minutos.
