@@ -1133,13 +1133,15 @@ function searchClients(qRaw, limit = 8) {
 }
 
 /* ---------------- API do despachante ---------------- */
+/* Tipo do veículo: define o ícone no mapa. */
+const KINDS = ['van', 'caminhao'];
 function vehicleView(body, v) {
   const name = str(body.name, 40), plate = str(body.plate, 12).toUpperCase(), driver = str(body.driver, 60);
-  const depotId = str(body.depotId, 40);
+  const depotId = str(body.depotId, 40), kind = KINDS.includes(body.kind) ? body.kind : '';
   if (depotId && !depotById(depotId)) throw new HttpError(400, 'Depósito não encontrado.');
-  if (v) { if (name) v.name = name; if (body.plate !== undefined) { if (A3.plateKey(v.plate) !== A3.plateKey(plate)) { delete v.tracker; v.outDay = ''; } v.plate = plate; } if (body.driver !== undefined) v.driver = driver; if (typeof body.active === 'boolean') v.active = body.active; if (body.depotId !== undefined) v.depotId = depotId; return v; }
+  if (v) { if (name) v.name = name; if (body.plate !== undefined) { if (A3.plateKey(v.plate) !== A3.plateKey(plate)) { delete v.tracker; v.outDay = ''; } v.plate = plate; } if (body.driver !== undefined) v.driver = driver; if (kind) v.kind = kind; if (typeof body.active === 'boolean') v.active = body.active; if (body.depotId !== undefined) v.depotId = depotId; return v; }
   if (!name) throw new HttpError(400, 'Informe o nome do veículo.');
-  return { id: uid(), name, plate, driver, depotId, token: crypto.randomBytes(12).toString('hex'), active: true, lat: null, lng: null, status: 'livre', updatedAt: null };
+  return { id: uid(), name, plate, driver, depotId, kind: kind || 'van', token: crypto.randomBytes(12).toString('hex'), active: true, lat: null, lng: null, status: 'livre', updatedAt: null };
 }
 /* Escolhe o depósito de saída da carga do veículo no dia e retraça a rota. */
 function setLoadDepot(v, day, depotId) {
@@ -1620,6 +1622,8 @@ function migrate() {
   if (!db.depots.length && db.depot && validLat(num(db.depot.lat)) && validLng(num(db.depot.lng))) db.depots.push({ id: uid(), name: 'Depósito principal', address: db.depot.address || '', lat: db.depot.lat, lng: db.depot.lng, label: db.depot.label || db.depot.address || '' });
   delete db.depot;
   if (!db.loadDepots || typeof db.loadDepots !== 'object') db.loadDepots = {};
+  /* Veículos cadastrados antes do campo Tipo: "van" no nome é van, o resto é caminhão (dá para trocar em Editar). */
+  for (const v of db.vehicles) if (!KINDS.includes(v.kind)) v.kind = /\bvan\b/.test(norm(v.name)) ? 'van' : 'caminhao';
   /* Antes do rastreador, a posição do veículo era sempre a do celular. */
   for (const v of db.vehicles) if (!v.phone && !v.tracker && v.updatedAt && validLat(num(v.lat)) && validLng(num(v.lng))) Object.assign(v, { phone: { lat: v.lat, lng: v.lng, acc: v.acc == null ? null : v.acc, at: v.updatedAt }, posSource: 'celular' });
   pruneRoutes();

@@ -618,7 +618,9 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
       const ac = async (m, p, b) => { const x = await fetch(ab + p, { method: m, headers: { 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); return { status: x.status, body: await x.json() }; };
       for (let i = 0; i < 50; i++) { try { await fetch(ab + '/healthz'); break; } catch (e) { await wait(100); } }
       await ac('POST', '/api/depots', { name: 'Matriz', lat: -22.785, lng: -50.205 });
-      const av = (await ac('POST', '/api/vehicles', { name: 'VAN JOÃO', plate: 'tkh-3i61' })).body, other = (await ac('POST', '/api/vehicles', { name: 'Sem rastreador', plate: 'ZZZ9Z99' })).body;
+      const av = (await ac('POST', '/api/vehicles', { name: 'VAN JOÃO', plate: 'tkh-3i61' })).body, other = (await ac('POST', '/api/vehicles', { name: 'Sem rastreador', plate: 'ZZZ9Z99', kind: 'caminhao' })).body;
+      assert.strictEqual(av.kind, 'van'); assert.strictEqual(other.kind, 'caminhao'); assert.strictEqual((await ac('PATCH', '/api/vehicles/' + other.id, { kind: 'xx' })).body.kind, 'caminhao');
+      assert.deepStrictEqual(['Ligada', 'Desligada', 'ON', 'off', '1', '0', true, false, ''].map(A3.parseIgnition), [true, false, true, false, true, false, true, false, null]); ok('tipo do veículo (van ou caminhão) e leitura da ignição');
       const veh = async () => (await ac('GET', '/api/state')).body.vehicles.find(v => v.id === av.id);
       await wait(400);
       let v = await veh(); assert.strictEqual(fake.a3auth, 'Bearer tok3n');
@@ -666,7 +668,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
       const ms = await (await fetch(mb + '/api/state')).json();
       assert.ok(ms.deliveries.length === 2 && ms.deliveries.every(d => d.date === ms.today));
       const mr = await (await fetch(mb + '/api/routes')).json(); assert.ok(mr.aa11 && mr.aa11.distanceM === 1000);
-      assert.strictEqual(ms.summary.date, ms.today);
+      assert.strictEqual(ms.summary.date, ms.today); assert.strictEqual(ms.vehicles[0].kind, 'caminhao');
       assert.ok(ms.depots.length === 1 && ms.depots[0].lat === -19.9 && ms.depot.id === ms.depots[0].id); ok('depósito único da versão anterior vira o depósito principal');
       const md = await (await fetch(mb + '/api/driver/' + 'b'.repeat(24))).json(); assert.strictEqual(md.stops.length, 2); ok('dados antigos continuam valendo: entregas e rota entram no dia de hoje');
     } finally { msrv.kill(); }
