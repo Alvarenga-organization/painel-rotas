@@ -16,6 +16,7 @@
     <div class="brand">
       <h1>Painel de Rotas</h1>
       <span class="conn" id="conn" data-s="wait"><i></i><span id="connt">Conectando…</span></span>
+      <span class="me"><b id="who"></b><button class="btn small" id="btn-logout" type="button">Sair</button></span>
     </div>
     <dl class="kpis" id="kpis"></dl>
   </header>
@@ -47,6 +48,7 @@
         <button role="tab" id="t-imp" aria-selected="false" aria-controls="p-imp" type="button">Clientes</button>
         <button role="tab" id="t-cmap" aria-selected="false" aria-controls="p-cmap" type="button">Mapa de clientes</button>
         <button role="tab" id="t-veh" aria-selected="false" aria-controls="p-veh" type="button">Frota</button>
+        <button role="tab" id="t-users" aria-selected="false" aria-controls="p-users" type="button">Usuários</button>
       </div>
 
       <div class="panel" id="p-del" role="tabpanel" aria-labelledby="t-del">
@@ -221,6 +223,19 @@
           <p id="reg-count" class="hint"></p>
           <div><button class="btn small" id="btn-reg-clear" type="button">Apagar cadastro de clientes</button></div>
         </div>
+      </div>
+
+      <div class="panel" id="p-users" role="tabpanel" aria-labelledby="t-users" hidden>
+        <p class="hint">Cada pessoa entra com o próprio login. O acesso vale 7 dias; depois, é preciso entrar de novo. O motorista só vê as entregas do veículo dele.</p>
+        <div id="ulist" style="display:grid;gap:10px"></div>
+        <form class="card" id="uform" autocomplete="off">
+          <h3 id="utitle">Novo usuário</h3>
+          <div class="field"><label for="u-login">Login</label><input id="u-login" maxlength="60" autocapitalize="none" autocomplete="off" required></div>
+          <div class="field"><label for="u-role">Tipo</label><select id="u-role"><option value="motorista">Motorista</option><option value="admin">Administrador (vê tudo)</option></select></div>
+          <div class="field" id="u-veh-f"><label for="u-veh">Veículo</label><select id="u-veh"></select></div>
+          <div class="field"><label for="u-pass">Senha</label><input id="u-pass" type="password" maxlength="200" autocomplete="new-password" required><span class="hint" id="u-passhint">Pelo menos 8 caracteres.</span></div>
+          <div class="inline"><button class="btn primary" type="submit" id="btn-usave" style="flex:1">Criar usuário</button><button class="btn" type="button" id="btn-ucancel" hidden>Cancelar</button></div>
+        </form>
       </div>
 
       <div class="panel" id="p-veh" role="tabpanel" aria-labelledby="t-veh" hidden>

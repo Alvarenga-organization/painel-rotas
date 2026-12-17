@@ -16,6 +16,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 async function api(method, path, body) {
   const r = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
   let j = {}; try { j = await r.json(); } catch (e) { /* sem corpo */ }
+  if (r.status === 401) location.replace('/login?expirou');
   if (!r.ok) throw new Error(j.error || 'Erro ' + r.status);
   return j;
 }
@@ -395,7 +396,7 @@ function renderFleet() {
       v.posSource === 'rastreador' && v.tracker.address ? h('p', { class: 'hint' }, 'Posição: ' + v.tracker.address) : null,
       manyDepots() ? h('p', { class: 'hint' }, 'Depósito padrão: ' + (defaultDepot(v) ? defaultDepot(v).name : '–') + (depotOfLoad(v.id, opDay) !== defaultDepot(v) && depotOfLoad(v.id, opDay) ? ' · em ' + dayLabel(opDay) + ' sai de ' + depotOfLoad(v.id, opDay).name : '')) : null,
       h('p', { class: 'hint' }, (all.length ? all.filter(d => d.status === 'entregue').length + '/' + all.length + ' entregues em ' + dayLabel(opDay) + (r && pend ? ' · ' + fmtKm(r.distanceM / 1000) + ' · ' + fmtMin(r.durationS / 60) : '') : 'Sem entregas em ' + dayLabel(opDay))),
-      h('div', { class: 'field' }, h('label', {}, 'Link do motorista (abra no celular dele)'),
+      h('div', { class: 'field' }, h('label', {}, 'Página do motorista (ele entra com o próprio login)'),
         h('div', { class: 'linkbox' }, input, h('button', { class: 'btn small', type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(link); toast('Link copiado.'); } catch (e) { input.select(); toast('Selecionei o link. Use copiar do celular.'); } } }, 'Copiar'))),
       h('div', { class: 'inline wrap' },
         v.lat != null ? h('button', { class: 'btn small', type: 'button', onclick: () => { map.flyTo([v.lat, v.lng], 16, { duration: 0.6 }); $('#map').scrollIntoView({ block: 'nearest' }); } }, 'Ver no mapa') : null,
@@ -1064,8 +1065,58 @@ function showClientLayer(on) {
   if (on) gClients.addTo(map); else { map.removeLayer(gClients); fitted = false; fitAll(); }
 }
 
+/* ---------------- usuários ---------------- */
+let usersData = null, editingUser = null;
+const ROLE_TXT = { admin: 'Administrador', motorista: 'Motorista' };
+api('GET', '/api/me').then(me => { $('#who').textContent = me.login; $('#who').title = 'Acesso até ' + new Date(me.exp).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); }).catch(() => {});
+$('#btn-logout').addEventListener('click', async () => { try { await api('POST', '/api/logout'); } catch (e) { /* sai mesmo assim */ } location.replace('/login'); });
+async function loadUsers() { try { usersData = await api('GET', '/api/users'); renderUsers(); } catch (e) { toast(e.message); } }
+const patchUser = (u, body, msg) => api('PATCH', '/api/users/' + u.id, body).then(() => { toast(msg); loadUsers(); }).catch(e => toast(e.message));
+function renderUsers() {
+  $('#ulist').replaceChildren(...usersData.users.map(u => {
+    const v = S.vehicles.find(x => x.id === u.vehicleId), me = u.id === usersData.me;
+    return h('div', { class: 'vcard' + (u.active ? '' : ' off'), style: '--c:' + (v ? colorOf(v.id) : 'var(--ink)') },
+      h('div', { class: 'vhead' }, h('h2', {}, u.login), h('span', { class: 'hint' }, ROLE_TXT[u.role] + (u.role === 'motorista' ? ' · ' + (v ? v.name + (v.plate ? ' · ' + v.plate : '') : 'sem veículo') : '') + (me ? ' · você' : ''))),
+      h('p', { class: 'hint' + (u.role === 'motorista' && !v ? ' warn' : '') }, (u.role === 'motorista' && !v ? 'Escolha um veículo para ele conseguir entrar. ' : '') + (!u.active ? 'Bloqueado. ' : '') + (u.lastLogin ? 'Último login: ' + new Date(u.lastLogin).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : 'Ainda não entrou') + ' · ' + u.sessions + ' aparelho' + (u.sessions === 1 ? '' : 's') + ' com acesso'),
+      h('div', { class: 'inline wrap' },
+        h('button', { class: 'btn small', type: 'button', onclick: () => startEditUser(u) }, 'Trocar senha ou editar'),
+        u.sessions > (me ? 1 : 0) ? h('button', { class: 'btn small', type: 'button', onclick: () => patchUser(u, { logout: true }, me ? 'Os outros aparelhos saíram.' : u.login + ' vai precisar entrar de novo.') }, me ? 'Sair dos outros aparelhos' : 'Encerrar acessos') : null,
+        me ? null : h('button', { class: 'btn small', type: 'button', onclick: () => patchUser(u, { active: !u.active }, u.login + (u.active ? ' bloqueado.' : ' liberado.')) }, u.active ? 'Bloquear' : 'Liberar'),
+        me ? null : h('button', { class: 'btn small', type: 'button', onclick: () => { if (confirm('Remover o usuário ' + u.login + '?')) api('DELETE', '/api/users/' + u.id).then(() => { toast('Usuário removido.'); if (editingUser && editingUser.id === u.id) resetUserForm(); loadUsers(); }).catch(e => toast(e.message)); } }, 'Remover')));
+  }));
+  if (!editingUser) fillUserVehicles('');
+}
+function fillUserVehicles(cur) {
+  const sel = $('#u-veh'), keep = cur || sel.value;
+  sel.replaceChildren(h('option', { value: '' }, 'Escolha…'), ...S.vehicles.map(v => h('option', { value: v.id }, v.name + (v.plate ? ' · ' + v.plate : ''))));
+  sel.value = S.vehicles.some(v => v.id === keep) ? keep : '';
+  $('#u-veh-f').hidden = $('#u-role').value === 'admin';
+}
+$('#u-role').addEventListener('change', () => fillUserVehicles(''));
+function startEditUser(u) {
+  editingUser = u; $('#u-login').value = u.login; $('#u-login').disabled = true; $('#u-role').value = u.role; $('#u-role').disabled = u.id === usersData.me; fillUserVehicles(u.vehicleId);
+  $('#u-pass').value = ''; $('#u-pass').required = false; $('#u-passhint').textContent = 'Deixe em branco para manter a senha atual. Ao trocar, os aparelhos dele saem e pedem a senha nova.';
+  $('#utitle').textContent = 'Editar ' + u.login; $('#btn-usave').textContent = 'Salvar'; $('#btn-ucancel').hidden = false; $('#u-pass').focus(); $('#uform').scrollIntoView({ block: 'nearest' });
+}
+function resetUserForm() {
+  editingUser = null; $('#uform').reset(); $('#u-login').disabled = false; $('#u-role').disabled = false; $('#u-pass').required = true; $('#u-passhint').textContent = 'Pelo menos 8 caracteres.';
+  $('#utitle').textContent = 'Novo usuário'; $('#btn-usave').textContent = 'Criar usuário'; $('#btn-ucancel').hidden = true; fillUserVehicles('');
+}
+$('#btn-ucancel').addEventListener('click', resetUserForm);
+$('#uform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const role = $('#u-role').value, vehicleId = role === 'admin' ? '' : $('#u-veh').value, password = $('#u-pass').value, b = $('#btn-usave');
+  if (role === 'motorista' && !vehicleId) return toast('Escolha o veículo do motorista.');
+  b.disabled = true;
+  try {
+    if (editingUser) { const body = { vehicleId }; if (role !== editingUser.role) body.role = role; if (password) body.password = password; await api('PATCH', '/api/users/' + editingUser.id, body); toast('Usuário atualizado.'); }
+    else { await api('POST', '/api/users', { login: $('#u-login').value.trim(), password, role, vehicleId }); toast('Usuário criado.'); }
+    resetUserForm(); loadUsers();
+  } catch (x) { toast(x.message); } finally { b.disabled = false; }
+});
+
 /* ---------------- abas, atualização e conexão ---------------- */
-const TABS = [['t-del', 'p-del'], ['t-plan', 'p-plan'], ['t-week', 'p-week'], ['t-res', 'p-res'], ['t-imp', 'p-imp'], ['t-cmap', 'p-cmap'], ['t-veh', 'p-veh']];
+const TABS = [['t-del', 'p-del'], ['t-plan', 'p-plan'], ['t-week', 'p-week'], ['t-res', 'p-res'], ['t-imp', 'p-imp'], ['t-cmap', 'p-cmap'], ['t-veh', 'p-veh'], ['t-users', 'p-users']];
 let selectedTab = 'p-del';
 function selectTab(p) {
   const prev = selectedTab;
@@ -1074,6 +1125,7 @@ function selectTab(p) {
   if (p === 'p-cmap' && prev !== 'p-cmap') { showClientLayer(true); loadClientMap(); }
   if (prev === 'p-cmap' && p !== 'p-cmap') showClientLayer(false);
   if (p === 'p-plan') renderPlanForm();
+  if (p === 'p-users') loadUsers();
   if (p === 'p-week') { if (!wkStart) wkStart = monday(opDay); renderWeek(); }
   if (p === 'p-res') { if (!resRange) setRange('week'); else loadReport(); }
 }
@@ -1103,5 +1155,5 @@ es.addEventListener('vehicles', e => {
 });
 es.addEventListener('routes', e => { let d = {}; try { d = JSON.parse(e.data); } catch (x) { /* sem dados */ } if (!d.date || d.date === opDay) loadRoutes(); });
 es.onopen = () => setConn('live', 'Ao vivo');
-es.onerror = () => setConn('err', 'Reconectando…');
+es.onerror = () => { setConn('err', 'Reconectando…'); api('GET', '/api/me').catch(() => {}); /* acesso terminou: vai para o login */ };
 setInterval(() => { if (gotState) { updateVehicleMarkers(); renderFleet(); } }, 30000);

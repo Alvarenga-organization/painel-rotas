@@ -102,14 +102,23 @@ const fake = http.createServer((req, res) => {
 });
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
+/* Nos testes, as chamadas aos servidores entram com o administrador; rawFetch vai sem login. */
+process.env.USUARIOS_INICIAIS = 'Chefe:segredo-teste; Ana:senha-da-ana:HJK4B56';
+const rawFetch = globalThis.fetch, cookies = new Map();
+const loginAt = async (origin, login, password) => { const r = await rawFetch(origin + '/api/login', { method: 'POST', body: JSON.stringify({ login, password }) }); return { status: r.status, body: await r.json(), raw: r.headers.get('set-cookie') || '', cookie: (r.headers.get('set-cookie') || '').split(';')[0] }; };
+const fetch = async (url, opt = {}) => {
+  const u = new URL(url); if (u.pathname === '/healthz') return rawFetch(url, opt);
+  if (!cookies.has(u.origin)) cookies.set(u.origin, loginAt(u.origin, 'Chefe', 'segredo-teste').then(x => x.cookie));
+  return rawFetch(url, { ...opt, headers: { Cookie: await cookies.get(u.origin), ...(opt.headers || {}) } });
+};
 (async () => {
   await new Promise(r => fake.listen(0, r));
   const fport = fake.address().port, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotas-'));
   const port = 3900 + Math.floor(Math.random() * 90), base = 'http://localhost:' + port;
   const srv = spawn('node', [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, PORT: port, DATA_DIR: dir, ADMIN_PASSWORD: 'segredo', GEO_GAP_MS: '0', GEO_RETRY_MS: '0', GEO_REQUEUE_MS: '200', PHOTON_URL: 'http://localhost:' + fport + '/photon', NOMINATIM_URL: 'http://localhost:' + fport, OSRM_URL: 'http://localhost:' + fport, CEP_URL: 'http://localhost:' + fport + '/cep', VIACEP_URL: 'http://localhost:' + fport + '/viacep' }, stdio: ['ignore', 'inherit', 'inherit']
+    env: { ...process.env, PORT: port, DATA_DIR: dir, GEO_GAP_MS: '0', GEO_RETRY_MS: '0', GEO_REQUEUE_MS: '200', PHOTON_URL: 'http://localhost:' + fport + '/photon', NOMINATIM_URL: 'http://localhost:' + fport, OSRM_URL: 'http://localhost:' + fport, CEP_URL: 'http://localhost:' + fport + '/cep', VIACEP_URL: 'http://localhost:' + fport + '/viacep' }, stdio: ['ignore', 'inherit', 'inherit']
   });
-  const auth = { Authorization: 'Basic ' + Buffer.from('admin:segredo').toString('base64') };
+  const auth = {};
   const call = async (method, p, body, headers = auth) => {
     const r = await fetch(base + p, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
     const t = await r.text(); let j; try { j = JSON.parse(t); } catch (e) { j = t; }
@@ -119,9 +128,14 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
   try {
     for (let i = 0; i < 50; i++) { try { await fetch(base + '/healthz'); break; } catch (e) { await wait(100); } }
 
-    assert.strictEqual((await call('GET', '/api/state', null, {})).status, 401); ok('painel exige senha');
-    assert.strictEqual((await call('GET', '/api/state', null, { Authorization: 'Basic ' + Buffer.from('x:errada').toString('base64') })).status, 401); ok('senha errada é recusada');
+    for (const [m, p] of [['GET', '/api/state'], ['GET', '/api/events'], ['GET', '/api/users'], ['POST', '/api/plan'], ['GET', '/api/driver/' + 'a'.repeat(24)]]) assert.strictEqual((await rawFetch(base + p, { method: m })).status, 401, p);
+    for (const p of ['/', '/app.js', '/m/' + 'a'.repeat(24), '/motorista.html']) { const x = await rawFetch(base + p, { redirect: 'manual' }); assert.strictEqual(x.status, 302, p); assert.match(x.headers.get('location'), /^\/login/); }
+    assert.strictEqual((await rawFetch(base + '/login')).status, 200); ok('sem login não abre nada');
+    assert.strictEqual((await loginAt(base, 'Chefe', 'errada')).status, 401); assert.strictEqual((await loginAt(base, 'ninguem', 'errada')).status, 401); ok('senha errada é recusada');
     assert.strictEqual((await call('GET', '/api/state')).status, 200); ok('senha certa entra');
+    const l1 = await loginAt(base, ' chéfe', 'segredo-teste'); assert.strictEqual(l1.status, 200); assert.strictEqual(l1.body.home, '/'); assert.match(l1.raw, /HttpOnly; SameSite=Lax; Max-Age=604800$/);
+    assert.match((await rawFetch(base + '/api/login', { method: 'POST', headers: { 'X-Forwarded-Proto': 'https' }, body: JSON.stringify({ login: 'Chefe', password: 'segredo-teste' }) })).headers.get('set-cookie'), /; Secure$/); ok('acesso vale 7 dias, em cookie que a página não lê');
+    assert.strictEqual((await loginAt(base, 'Ana', 'senha-da-ana')).status, 403); ok('motorista sem veículo cadastrado não entra');
     const trav = await fetch(base + '/..%2fserver.js', { headers: auth }); assert.notStrictEqual(trav.status, 200); ok('bloqueia acesso fora da pasta pública');
     const hdr = await fetch(base + '/', { headers: auth }); assert.notStrictEqual(hdr.headers.get('referrer-policy'), 'no-referrer'); ok('envia o referenciador exigido pelos mapas do OpenStreetMap');
     const idx = await call('GET', '/'); assert.strictEqual(idx.status, 200); assert.match(idx.body, /Painel de Rotas/); ok('serve a página inicial');
@@ -198,7 +212,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 
     // motorista
     const tok = (await call('GET', '/api/state')).body.vehicles.find(v => v.id === v1.id).token;
-    assert.strictEqual((await fetch(base + '/m/' + tok)).status, 200); ok('página do motorista abre sem a senha do painel');
+    assert.strictEqual((await fetch(base + '/m/' + tok)).status, 200); ok('administrador abre a página de um motorista');
     r = await call('GET', '/api/driver/' + tok, null, {});
     assert.strictEqual(r.status, 200); assert.ok(r.body.stops.length > 0 && !('token' in r.body.vehicle)); ok('motorista vê só as próprias paradas');
     assert.strictEqual((await call('GET', '/api/driver/' + 'a'.repeat(24), null, {})).status, 404); ok('link inválido é recusado');
@@ -619,7 +633,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
     const rec = (lat, lng, o = {}) => ({ DataGps: gps(o.min), Placa: 'TKH3I61', ignicao: o.ign || 'Ligada', latitude: String(lat), longitude: String(lng), localizacao: 'Rua Y', velocidade: (o.kmh || 0) + ' km/h' });
     const adir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotasa-')), aport = port + 600;
     fake.a3 = [rec(-22.70, -50.10, { ign: 'Desligada', min: 300 }), { ...rec(-10, -40), Placa: 'OUT0000' }];
-    const asrv = spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: aport, DATA_DIR: adir, ADMIN_PASSWORD: '', A3_TOKEN: '"tok3n"', A3_URL: 'http://localhost:' + fport + '/a3', A3_EVERY_MS: '150', OSRM_URL: 'http://localhost:' + fport, NOMINATIM_URL: 'http://localhost:' + fport, PHOTON_URL: '' }, stdio: ['ignore', 'ignore', 'ignore'] });
+    const asrv = spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: aport, DATA_DIR: adir, A3_TOKEN: '"tok3n"', A3_URL: 'http://localhost:' + fport + '/a3', A3_EVERY_MS: '150', OSRM_URL: 'http://localhost:' + fport, NOMINATIM_URL: 'http://localhost:' + fport, PHOTON_URL: '' }, stdio: ['ignore', 'ignore', 'ignore'] });
     try {
       const ab = 'http://localhost:' + aport;
       const ac = async (m, p, b) => { const x = await fetch(ab + p, { method: m, headers: { 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); return { status: x.status, body: await x.json() }; };
@@ -674,7 +688,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
       depots: [{ id: 'dd01', name: 'Matriz', address: 'M', lat: -23.4, lng: -47.0, label: 'M' }], deliveries: [],
       clients: [...Array.from({ length: 16 }, (_, i) => pc(i + 1, -23.4 - (i % 4) * 0.02 - (i > 7 ? 0.3 : 0), -46.8 + (i % 3) * 0.02)), pc(50, -11.8, -55.5), pc(51, null, null, { geoStatus: 'falhou' }), pc(52, -23.5, -46.9, { name: 'FULANO BELTRANO' })]
     }));
-    const psrv = spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: pport, DATA_DIR: pdir, ADMIN_PASSWORD: '', A3_TOKEN: '', OSRM_URL: 'http://localhost:' + fport, NOMINATIM_URL: 'http://localhost:' + fport, PHOTON_URL: '' }, stdio: ['ignore', 'ignore', 'ignore'] });
+    const psrv = spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: pport, DATA_DIR: pdir, A3_TOKEN: '', OSRM_URL: 'http://localhost:' + fport, NOMINATIM_URL: 'http://localhost:' + fport, PHOTON_URL: '' }, stdio: ['ignore', 'ignore', 'ignore'] });
     try {
       const pb = 'http://localhost:' + pport, pa = async (m, p, b) => { const x = await fetch(pb + p, { method: m, headers: { 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); return { status: x.status, body: await x.json() }; };
       for (let i = 0; i < 50; i++) { try { await fetch(pb + '/healthz'); break; } catch (e) { await wait(100); } }
@@ -707,6 +721,38 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
       ap = await pa('POST', '/api/plan/apply', { replan: true, loads: q.loads }); assert.strictEqual(ap.body.replaced, 17);
       const after = (await pa('GET', '/api/state')).body.deliveries; assert.strictEqual(after.length, 17); assert.ok(after.every(d => d.date === plus(2))); ok('planejar: pedido já no painel não duplica, e dá para replanejar');
     } finally { psrv.kill(); }
+    }
+
+    // usuários
+    {
+      const ana = await loginAt(base, 'ANA', 'senha-da-ana'), C = { Cookie: ana.cookie }; assert.strictEqual(ana.body.home, '/m/' + v2.token);
+      const as = (p, o = {}) => rawFetch(base + p, { redirect: 'manual', ...o, headers: { ...C, ...(o.headers || {}) } });
+      assert.strictEqual((await as('/m/' + v2.token)).status, 200); assert.strictEqual((await as('/api/driver/' + v2.token)).status, 200);
+      assert.strictEqual((await as('/')).headers.get('location'), '/m/' + v2.token); assert.strictEqual((await as('/m/' + tok)).headers.get('location'), '/m/' + v2.token);
+      for (const p of ['/api/state', '/api/events', '/api/users', '/api/clients/map', '/api/driver/' + tok]) assert.strictEqual((await as(p)).status, 403, p);
+      assert.strictEqual((await as('/app.js')).status, 302); ok('motorista só vê o próprio veículo');
+      let us = (await call('GET', '/api/users')).body; assert.ok(!/hash|salt/.test(JSON.stringify(us))); const uAna = us.users.find(u => u.login === 'Ana'), uChefe = us.users.find(u => u.login === 'Chefe');
+      assert.strictEqual((await call('POST', '/api/users', { login: 'Beto', password: '123', role: 'motorista', vehicleId: v1.id })).status, 400);
+      assert.strictEqual((await call('POST', '/api/users', { login: 'aná', password: 'senha-grande', role: 'motorista', vehicleId: v1.id })).status, 409);
+      const beto = await call('POST', '/api/users', { login: 'Beto', password: 'senha-do-beto', role: 'motorista', vehicleId: v1.id }); assert.strictEqual(beto.status, 201);
+      assert.strictEqual((await loginAt(base, 'beto', 'senha-do-beto')).body.home, '/m/' + tok); ok('administrador cria usuário; login repetido e senha curta são recusados');
+      assert.strictEqual((await call('PATCH', '/api/users/' + uAna.id, { password: 'outra-senha-ana' })).status, 200); assert.strictEqual((await as('/api/driver/' + v2.token)).status, 401);
+      assert.strictEqual((await loginAt(base, 'Ana', 'senha-da-ana')).status, 401); const ana2 = await loginAt(base, 'Ana', 'outra-senha-ana'); assert.strictEqual(ana2.status, 200); ok('trocar a senha derruba os acessos abertos');
+      assert.strictEqual((await call('PATCH', '/api/users/' + uAna.id, { active: false })).status, 200); assert.strictEqual((await rawFetch(base + '/api/me', { headers: { Cookie: ana2.cookie } })).status, 401); assert.strictEqual((await loginAt(base, 'Ana', 'outra-senha-ana')).status, 401); ok('usuário bloqueado não entra');
+      assert.strictEqual((await call('PATCH', '/api/users/' + uChefe.id, { role: 'motorista', vehicleId: v1.id })).status, 400); assert.strictEqual((await call('DELETE', '/api/users/' + uChefe.id)).status, 400); ok('o único administrador não pode ser removido nem rebaixado');
+      const b2 = await loginAt(base, 'Beto', 'senha-do-beto'); await rawFetch(base + '/api/logout', { method: 'POST', headers: { Cookie: b2.cookie } }); assert.strictEqual((await rawFetch(base + '/api/me', { headers: { Cookie: b2.cookie } })).status, 401); ok('sair encerra o acesso');
+      const burst = await Promise.all(Array.from({ length: 12 }, () => loginAt(base, 'Beto', 'chute'))); assert.ok(burst.filter(x => x.status === 401).length <= 5 && burst.some(x => x.status === 429)); assert.strictEqual((await loginAt(base, 'Beto', 'senha-do-beto')).status, 429); ok('muitas senhas erradas travam o login por um tempo');
+      // acesso vencido, e os usuários continuam depois de reiniciar
+      const udir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotasu-')), uport = port + 800, ub = 'http://localhost:' + uport;
+      const run = env => spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: uport, DATA_DIR: udir, ...env }, stdio: ['ignore', 'ignore', 'ignore'] });
+      const up = async () => { for (let i = 0; i < 80; i++) { try { await rawFetch(ub + '/healthz'); return; } catch (e) { await wait(100); } } }, stop = x => new Promise(r => { x.on('exit', r); x.kill(); });
+      const me = c => rawFetch(ub + '/api/me', { headers: { Cookie: c } }).then(x => x.status), uf = path.join(udir, 'data.json');
+      let usrv = run({}); await up(); const c1 = (await loginAt(ub, 'Chefe', 'segredo-teste')).cookie; await stop(usrv);
+      usrv = run({ USUARIOS_INICIAIS: 'Chefe:mudou-no-env' }); await up(); assert.strictEqual(await me(c1), 200); assert.strictEqual((await loginAt(ub, 'Chefe', 'mudou-no-env')).status, 401); await stop(usrv); ok('reiniciar o app não derruba o acesso nem recria usuários');
+      const raw = fs.readFileSync(uf, 'utf8'); assert.ok(!raw.includes('segredo-teste') && !raw.includes(c1.split('=')[1])); ok('senha e código de acesso não ficam gravados');
+      const saved2 = JSON.parse(raw); for (const x of Object.values(saved2.sessions)) { assert.ok(Math.abs(x.exp - Date.now() - 7 * 864e5) < 60000); x.exp = Date.now() - 1000; } fs.writeFileSync(uf, JSON.stringify(saved2));
+      usrv = run({ REDEFINIR_SENHA: 'chefe:senha-recuperada' }); await up(); assert.strictEqual(await me(c1), 401); ok('depois de 7 dias pede login de novo');
+      assert.strictEqual((await loginAt(ub, 'Chefe', 'senha-recuperada')).status, 200); await stop(usrv); ok('senha esquecida é redefinida pela variável REDEFINIR_SENHA');
     }
 
     // persistência
