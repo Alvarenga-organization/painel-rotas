@@ -1927,15 +1927,15 @@ const SAT_DAILY = envNum('SATELITE_LIMITE_DIA', 10000);
 const satOn = () => !!(SAT_URL || TOMTOM_KEY);
 const satUse = { day: '', n: 0 };
 async function satTile(res, p) {
-  const mm = p.match(/^\/tiles\/(sat|nomes)\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})$/);
-  if (!mm || !satOn() || (mm[1] === 'nomes' && SAT_URL)) throw new HttpError(404, 'Não encontrado.');
+  const mm = p.match(/^\/tiles\/(sat|rotulos)\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})$/);
+  if (!mm || !satOn() || (mm[1] === 'rotulos' && SAT_URL)) throw new HttpError(404, 'Não encontrado.');
   const [z, x, y] = mm.slice(2).map(Number);
   if (z > 19 || x >= 2 ** z || y >= 2 ** z) throw new HttpError(404, 'Não encontrado.');
   const day = today(); if (satUse.day !== day) Object.assign(satUse, { day, n: 0 });
   if (satUse.n >= SAT_DAILY) throw new HttpError(429, 'O limite de imagens de satélite de hoje acabou. Amanhã volta.');
   satUse.n++;
   const src = SAT_URL ? SAT_URL.replace('{z}', z).replace('{x}', x).replace('{y}', y)
-    : TOMTOM_URL + '/map/1/tile/' + (mm[1] === 'sat' ? 'sat/main/' : 'hybrid/main/') + z + '/' + x + '/' + y + (mm[1] === 'sat' ? '.jpg' : '.png') + '?key=' + encodeURIComponent(TOMTOM_KEY);
+    : TOMTOM_URL + '/map/1/tile/' + (mm[1] === 'sat' ? 'sat/main/' : 'labels/main/') + z + '/' + x + '/' + y + (mm[1] === 'sat' ? '.jpg' : '.png') + '?key=' + encodeURIComponent(TOMTOM_KEY);
   let r;
   try { r = await fetch(src, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000) }); } catch (e) { throw new HttpError(502, 'O serviço de satélite não respondeu.'); }
   if (r.status === 401 || r.status === 403) throw new HttpError(502, SAT_URL ? 'O serviço de satélite recusou a chave.' : 'A chave do TomTom não libera imagens de satélite. Ative o "Map Display API" na chave, no site do TomTom.');

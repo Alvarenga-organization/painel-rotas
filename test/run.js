@@ -531,7 +531,7 @@ const fetch = async (url, opt = {}) => {
 
       const ttok = tst.vehicles.find(v => v.id === va.id).token, yest = addDays(tst.today, -1);
       let sat = await fetch(tb + '/tiles/sat/15/11700/18500'); assert.strictEqual(sat.status, 200); assert.strictEqual(sat.headers.get('content-type'), 'image/jpeg'); assert.strictEqual(await sat.text(), 'IMAGEM');
-      assert.strictEqual((await fetch(tb + '/tiles/nomes/15/11700/18500')).status, 200); assert.match(fake.satLog[0], /\/map\/1\/tile\/sat\/main\/15\/11700\/18500\.jpg\?key=/); assert.match(fake.satLog[1], /hybrid\/main/);
+      assert.strictEqual((await fetch(tb + '/tiles/rotulos/15/11700/18500')).status, 200); assert.match(fake.satLog[0], /\/map\/1\/tile\/sat\/main\/15\/11700\/18500\.jpg\?key=/); assert.match(fake.satLog[1], /labels\/main/);
       for (const p of ['sat/25/1/1', 'sat/2/9/1', 'x/1/1/1', 'sat/1/1/..%2f..']) assert.strictEqual((await fetch(tb + '/tiles/' + p)).status, 404, p);
       assert.strictEqual((await rawFetch(tb + '/tiles/sat/1/1/1', { redirect: 'manual' })).status, 302); assert.strictEqual((await tcall('GET', '/api/state')).body.satellite, true);
       fake.satDenied = true; sat = await fetch(tb + '/tiles/sat/1/1/1'); fake.satDenied = false; assert.strictEqual(sat.status, 502); assert.match((await sat.json()).error, /Map Display API/); ok('satélite passa pelo servidor sem mostrar a chave e avisa se ela não libera imagens');

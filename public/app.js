@@ -82,8 +82,8 @@ const depotPinTxt = dp => (manyDepots() ? 'D' + (S.depots.indexOf(dp) + 1) : 'D'
 /* ---------------- mapa ---------------- */
 const map = L.map('map').setView([-15.78, -47.93], 4);
 const streetLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap', referrerPolicy: 'origin' }).addTo(map);
-/* Satélite: imagem + nomes das ruas por cima. O botão só aparece se o servidor tiver a chave. */
-const satLayer = L.tileLayer('/tiles/sat/{z}/{x}/{y}', { maxZoom: 19, attribution: 'Imagens © TomTom' }), namesLayer = L.tileLayer('/tiles/nomes/{z}/{x}/{y}', { maxZoom: 19 });
+/* Satélite: imagem + só os nomes por cima, sem o desenho das ruas. O botão só aparece se o servidor tiver a chave. */
+const satLayer = L.tileLayer('/tiles/sat/{z}/{x}/{y}', { maxZoom: 19, attribution: 'Imagens © TomTom' }), namesLayer = L.tileLayer('/tiles/rotulos/{z}/{x}/{y}', { maxZoom: 19 });
 let satShown = false, satFailed = 0, satLoaded = 0;
 function showSatellite(on, keep = true) {
   if (on !== satShown) {
