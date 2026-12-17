@@ -173,6 +173,34 @@
       </div>
 
       <div class="panel" id="p-imp" role="tabpanel" aria-labelledby="t-imp" hidden>
+        <form class="card" id="cform" autocomplete="off" hidden>
+          <h3 id="ctitle">Novo cliente</h3>
+          <div class="two">
+            <div class="field"><label for="c-code">Código</label><input id="c-code" maxlength="40" inputmode="numeric" placeholder="O mesmo do ERP"></div>
+            <div class="field"><label for="c-phone">Telefone</label><input id="c-phone" type="tel" maxlength="60"></div>
+          </div>
+          <div class="field"><label for="c-name">Nome</label><input id="c-name" maxlength="160" required></div>
+          <div class="two">
+            <div class="field"><label for="c-cep">CEP</label><input id="c-cep" maxlength="9" inputmode="numeric" placeholder="Preenche o endereço"></div>
+            <div class="field"><label for="c-bairro">Bairro</label><input id="c-bairro" maxlength="80"></div>
+          </div>
+          <div class="field"><label for="c-street">Rua e número</label><input id="c-street" maxlength="200" placeholder="Rua Sete de Setembro, 300"></div>
+          <div class="cityuf">
+            <div class="field"><label for="c-city">Cidade</label><input id="c-city" maxlength="80"></div>
+            <div class="field"><label for="c-uf">UF</label><input id="c-uf" maxlength="2" autocapitalize="characters"></div>
+          </div>
+          <div class="field"><label for="c-notes">Observação</label><input id="c-notes" maxlength="300" placeholder="Aparece para o motorista"></div>
+          <div class="checks" id="c-keep-f" hidden><label><input type="checkbox" id="c-keep"> Manter o ponto atual no mapa, mesmo mudando o endereço</label></div>
+          <div class="inline wrap"><button class="btn small" type="button" id="c-pick">Marcar o ponto no mapa</button><span class="hint" id="c-pickhint" role="status"></span></div>
+          <div class="inline"><button class="btn primary" type="submit" id="c-save" style="flex:1">Cadastrar cliente</button><button class="btn" type="button" id="c-cancel">Cancelar</button></div>
+        </form>
+        <div class="card">
+          <div class="cardhead"><h3>Clientes cadastrados</h3><button class="btn small primary" type="button" id="c-new">Novo cliente</button></div>
+          <div class="field"><label for="c-q">Buscar por código, nome ou endereço</label><input id="c-q" type="search" maxlength="80" autocomplete="off"></div>
+          <p id="reg-count" class="hint"></p>
+          <div id="clist"></div>
+          <button class="btn small" type="button" id="c-more" hidden>Mostrar mais</button>
+        </div>
         <div class="card">
           <h3>Importar clientes do seu sistema</h3>
           <p class="hint">Aceita .xls, .xlsx e .csv. O arquivo é lido no seu navegador, e só código, nome, endereço, bairro, CEP, telefone e observação seguem para o sistema. Clientes com o mesmo código são atualizados, sem duplicar.</p>
@@ -219,8 +247,8 @@
           <div><button class="btn small primary" id="btn-reloc" type="button">Relocalizar com o TomTom</button></div>
         </div>
         <div class="card">
-          <h3>Clientes cadastrados</h3>
-          <p id="reg-count" class="hint"></p>
+          <h3>Apagar tudo</h3>
+          <p class="hint">Remove todos os clientes do cadastro. As entregas já criadas continuam.</p>
           <div><button class="btn small" id="btn-reg-clear" type="button">Apagar cadastro de clientes</button></div>
         </div>
       </div>
