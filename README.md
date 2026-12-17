@@ -81,7 +81,7 @@ Restaurar também salva o estado atual como backup, então dá para desfazer. De
 Com banco, as alterações são gravadas no máximo a cada 4 segundos (`SAVE_EVERY_MS`). Sem banco e sem disco persistente, os dados são apagados a cada atualização do aplicativo.
 
 ## Satélite
-Com a `TOMTOM_API_KEY` cadastrada, o mapa ganha o botão **Mapa | Satélite**. O satélite mostra a imagem com os nomes das ruas por cima e ajuda a marcar o ponto exato de um cliente. A chave precisa ter o **Map Display API** ativado no site do TomTom; sem isso, o painel avisa e volta para o mapa. As imagens passam pelo servidor, então a chave não aparece no navegador. A data e a nitidez das imagens variam por região.
+Com a `TOMTOM_API_KEY` cadastrada, o mapa ganha o botão **Mapa | Satélite**. O satélite mostra a imagem com os nomes dos lugares por cima, sem desenhar as ruas, e ajuda a marcar o ponto exato de um cliente. A chave precisa ter o **Map Display API** ativado no site do TomTom; sem isso, o painel avisa e volta para o mapa. As imagens passam pelo servidor, então a chave não aparece no navegador. A data e a nitidez das imagens variam por região.
 
 ## Rastreador A3 (posição dos veículos sem depender do celular)
 Cadastre o token na variável `A3_TOKEN` e reinicie o app. A cada 30 segundos o servidor consulta a A3 e liga cada posição ao veículo de **mesma placa** (com ou sem traço). Placas que não estão na Frota são ignoradas.
