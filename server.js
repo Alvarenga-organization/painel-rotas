@@ -12,10 +12,14 @@ const Clean = require('./public/clean.js');
 const { createStore } = require('./storage.js');
 const A3 = require('./rastreador.js');
 const Plan = require('./planejamento.js');
+const Users = require('./usuarios.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+/* Usuários criados na primeira vez que o app sobe: "Master:senha; Joao:senha:PLACA" (sem placa = administrador). */
+const FIRST_USERS = Users.parseList(process.env.USUARIOS_INICIAIS);
+/* Esqueceu a senha: "Master:senhanova" redefine ao iniciar. Apague a variável depois. */
+const RESET_USERS = Users.parseList(process.env.REDEFINIR_SENHA);
 const NOMINATIM_URL = (process.env.NOMINATIM_URL || 'https://nominatim.openstreetmap.org').replace(/\/$/, '');
 const OSRM_URL = (process.env.OSRM_URL || 'https://router.project-osrm.org').replace(/\/$/, '');
 const CEP_URL = (process.env.CEP_URL || 'https://brasilapi.com.br/api/cep/v2').replace(/\/$/, '');
@@ -65,7 +69,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 /* ---------------- armazenamento ---------------- */
 const store = createStore(DATA_DIR);
-const emptyDb = () => ({ vehicles: [], deliveries: [], clients: [], cepcache: {}, depots: [], loadDepots: {}, settings: { suffix: '' }, routes: {}, summary: null, geocache: {} });
+const emptyDb = () => ({ vehicles: [], deliveries: [], clients: [], cepcache: {}, depots: [], loadDepots: {}, settings: { suffix: '' }, routes: {}, summary: null, geocache: {}, users: [], sessions: {} });
 let db = emptyDb();
 /* Grava no máximo uma vez a cada store.delayMs; alterações feitas durante a gravação geram outra em seguida. */
 let saveTimer = null, saving = null, dirty = false, saveProblem = '';
@@ -139,7 +143,13 @@ function changed() {
   if (bcastTimer) return;
   bcastTimer = setTimeout(() => { bcastTimer = null; broadcast('state', publicState()); }, 120);
 }
-setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 25000).unref();
+setInterval(() => {
+  for (const res of clients) {
+    /* Acesso terminou ou foi encerrado: fecha a conexão; a página pede o login. */
+    const s = db.sessions[res.sessionKey];
+    if (!s || s.exp <= Date.now()) res.end(); else res.write(': ping\n\n');
+  }
+}, 25000).unref();
 
 /* ---------------- utilidades ---------------- */
 class HttpError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
@@ -225,13 +235,89 @@ function readBody(req, limit = 8e6) {
     req.on('error', reject);
   });
 }
-function isAdmin(req) {
-  if (!ADMIN_PASSWORD) return true;
-  const h = req.headers.authorization || '';
-  if (!h.startsWith('Basic ')) return false;
-  const pw = Buffer.from(h.slice(6), 'base64').toString('utf8').split(':').slice(1).join(':');
-  const a = Buffer.from(pw), b = Buffer.from(ADMIN_PASSWORD);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+
+/* ---------------- usuários e acesso ---------------- */
+async function setupUsers() {
+  if (!db.users.length) for (const u of FIRST_USERS) {
+    if (db.users.some(x => Users.loginKey(x.login) === Users.loginKey(u.login))) continue;
+    db.users.push(await Users.newUser({ ...u, role: u.plate ? 'motorista' : 'admin' }, uid()));
+    persist();
+  }
+  for (const r of RESET_USERS) {
+    const u = db.users.find(x => Users.loginKey(x.login) === Users.loginKey(r.login));
+    if (!u) { console.error('REDEFINIR_SENHA: não existe o login ' + r.login + '.'); continue; }
+    if (await Users.checkPassword(u, r.password)) continue;
+    Object.assign(u, await Users.hashPassword(r.password), { active: true });
+    Users.closeSessions(db, u.id); persist();
+    console.log('Senha de ' + u.login + ' redefinida. Apague a variável REDEFINIR_SENHA.');
+  }
+  if (!db.users.some(u => u.role === 'admin' && u.active)) console.error('ATENÇÃO: nenhum administrador cadastrado, ninguém consegue entrar. Defina USUARIOS_INICIAIS (veja o README) e reinicie.');
+}
+/* Veículo do motorista: o escolhido no cadastro do usuário ou o de mesma placa. */
+function vehicleOf(u) {
+  return db.vehicles.find(v => v.id === u.vehicleId) || (!u.vehicleId && u.plate && db.vehicles.find(v => A3.plateKey(v.plate) === A3.plateKey(u.plate))) || null;
+}
+/* Página inicial de cada um: o painel ou as entregas do próprio veículo. */
+function homeOf(u) { if (u.role === 'admin') return '/'; const v = vehicleOf(u); return v ? '/m/' + v.token : ''; }
+const userView = u => ({ id: u.id, login: u.login, role: u.role, vehicleId: (vehicleOf(u) || {}).id || '', active: u.active, lastLogin: u.lastLogin, sessions: Object.values(db.sessions).filter(x => x.userId === u.id && x.exp > Date.now()).length });
+const jsonCookie = (res, cookie, body) => { res.setHeader('Set-Cookie', cookie); return json(res, 200, body); };
+async function login(req, res) {
+  const b = await readBody(req, 4000), name = str(b.login, 60), password = typeof b.password === 'string' ? b.password.slice(0, 200) : '';
+  if (!name || !password) throw new HttpError(400, 'Informe o login e a senha.');
+  if (!db.users.length) throw new HttpError(503, 'Nenhum usuário foi criado ainda. Defina a variável USUARIOS_INICIAIS no servidor.');
+  const wait = Users.waitFor(name);
+  if (wait) throw new HttpError(429, 'Muitas tentativas erradas. Espere ' + Math.ceil(wait / 60000) + ' min e tente de novo.');
+  const u = db.users.find(x => Users.loginKey(x.login) === Users.loginKey(name));
+  /* Conta como erro antes de conferir, para pedidos ao mesmo tempo não furarem o limite. */
+  Users.failed(name);
+  if (!(await Users.checkPassword(u, password)) || !u.active) throw new HttpError(401, 'Login ou senha incorretos.');
+  Users.succeeded(name);
+  const home = homeOf(u);
+  if (!home) throw new HttpError(403, 'Seu usuário ainda não está ligado a um veículo. Fale com o administrador.');
+  Users.pruneSessions(db);
+  const token = Users.openSession(db, u);
+  u.lastLogin = Date.now(); persist();
+  return jsonCookie(res, Users.setCookie(req, token, Users.SESSION_MS / 1000), { home });
+}
+/* Cadastro de usuários (só administrador). */
+async function usersApi(req, res, p, ses) {
+  const m = req.method;
+  const others = u => db.users.some(x => x !== u && x.role === 'admin' && x.active);
+  const goodPassword = v => { const s = typeof v === 'string' ? v : ''; if (s.length < Users.MIN_PASSWORD || s.length > 200) throw new HttpError(400, 'A senha precisa ter pelo menos ' + Users.MIN_PASSWORD + ' caracteres.'); return s; };
+  const role = (b, old) => {
+    const r = b.role === 'admin' ? 'admin' : b.role === 'motorista' ? 'motorista' : old || 'motorista', vid = str(b.vehicleId, 40);
+    if (r === 'motorista' && vid && !db.vehicles.some(v => v.id === vid)) throw new HttpError(400, 'Veículo não encontrado.');
+    return { role: r, vehicleId: r === 'motorista' ? vid : '', plate: '' };
+  };
+  if (p === '/api/users' && m === 'GET') return json(res, 200, { me: ses.user.id, minPassword: Users.MIN_PASSWORD, users: db.users.map(userView) });
+  if (p === '/api/users' && m === 'POST') {
+    const b = await readBody(req, 4000), name = str(b.login, 60);
+    if (!name) throw new HttpError(400, 'Informe o login.');
+    const r = role(b); if (r.role === 'motorista' && !r.vehicleId) throw new HttpError(400, 'Escolha o veículo do motorista.');
+    const u = await Users.newUser({ login: name, password: goodPassword(b.password), ...r }, uid());
+    if (db.users.some(x => Users.loginKey(x.login) === Users.loginKey(name))) throw new HttpError(409, 'Já existe um usuário com esse login.');
+    db.users.push(u); persist(); return json(res, 201, userView(u));
+  }
+  const mm = p.match(/^\/api\/users\/([a-f0-9]+)$/), u = mm && db.users.find(x => x.id === mm[1]);
+  if (!u) throw new HttpError(404, 'Usuário não encontrado.');
+  if (m === 'DELETE') {
+    if (u.id === ses.user.id) throw new HttpError(400, 'Você não pode remover o próprio usuário.');
+    db.users = db.users.filter(x => x !== u); Users.closeSessions(db, u.id); persist(); return json(res, 200, { ok: true });
+  }
+  if (m === 'PATCH') {
+    const b = await readBody(req, 4000);
+    const next = b.role !== undefined || b.vehicleId !== undefined ? role(b, u.role) : null, off = b.active === false;
+    if ((off || (next && next.role !== 'admin')) && u.role === 'admin' && !others(u)) throw new HttpError(400, 'Este é o único administrador. Crie outro antes.');
+    if (off && u.id === ses.user.id) throw new HttpError(400, 'Você não pode bloquear o próprio usuário.');
+    const secret = b.password !== undefined ? await Users.hashPassword(goodPassword(b.password)) : null;
+    if (next) Object.assign(u, next);
+    if (typeof b.active === 'boolean') u.active = b.active;
+    if (secret) { Object.assign(u, secret); Users.succeeded(u.login); }
+    /* Senha nova, bloqueio ou troca de tipo: os aparelhos que estavam dentro saem (menos este, se for o próprio usuário). */
+    if (secret || off || b.logout === true || (next && b.role !== undefined)) Users.closeSessions(db, u.id, u.id === ses.user.id ? ses.key : '');
+    persist(); return json(res, 200, userView(u));
+  }
+  throw new HttpError(404, 'Não encontrado.');
 }
 
 /* ---------------- busca de endereços ---------------- */
@@ -1332,12 +1418,14 @@ function newDelivery(row, now) {
   }
   return d;
 }
-async function adminApi(req, res, url, p) {
+async function adminApi(req, res, url, p, ses) {
   const m = req.method;
+  if (p === '/api/users' || p.startsWith('/api/users/')) return usersApi(req, res, p, ses);
   let mm;
   if (p === '/api/events' && m === 'GET') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.write('retry: 3000\n\n');
+    res.sessionKey = ses.key;
     clients.add(res);
     res.write('event: state\ndata: ' + JSON.stringify(publicState()) + '\n\n');
     req.on('close', () => clients.delete(res));
@@ -1639,7 +1727,7 @@ async function adminApi(req, res, url, p) {
   throw new HttpError(404, 'Não encontrado.');
 }
 
-/* ---------------- API do motorista (acesso por link pessoal) ---------------- */
+/* ---------------- API do motorista (cada motorista só acessa o próprio veículo) ---------------- */
 async function driverApi(req, res, token, action, url) {
   const v = db.vehicles.find(x => x.token === token);
   if (!v) throw new HttpError(404, 'Link inválido. Peça um novo link ao despachante.');
@@ -1792,6 +1880,8 @@ function migrate() {
   if (!Array.isArray(db.depots)) db.depots = [];
   if (!db.depots.length && db.depot && validLat(num(db.depot.lat)) && validLng(num(db.depot.lng))) db.depots.push({ id: uid(), name: 'Depósito principal', address: db.depot.address || '', lat: db.depot.lat, lng: db.depot.lng, label: db.depot.label || db.depot.address || '' });
   delete db.depot;
+  if (!Array.isArray(db.users)) db.users = [];
+  if (!db.sessions || typeof db.sessions !== 'object') db.sessions = {};
   if (!db.loadDepots || typeof db.loadDepots !== 'object') db.loadDepots = {};
   /* Veículos cadastrados antes do campo Tipo: "van" no nome é van, o resto é caminhão (dá para trocar em Editar). */
   for (const v of db.vehicles) if (!KINDS.includes(v.kind)) v.kind = /\bvan\b/.test(norm(v.name)) ? 'van' : 'caminhao';
@@ -1813,7 +1903,7 @@ setInterval(() => {
   const t = today();
   if (t === lastDay) return;
   lastDay = t;
-  if (pruneRoutes()) persist();
+  if (pruneRoutes() + Users.pruneSessions(db)) persist();
   refreshVehicleStatus();
   broadcast('state', publicState()); // o painel e os motoristas passam a ver o dia novo
 }, 60000).unref();
@@ -1835,14 +1925,29 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     if (p === '/healthz') return json(res, 200, { ok: true });
-    let m;
-    if ((m = p.match(/^\/m\/([a-f0-9]{16,64})$/)) && req.method === 'GET') return sendFile(res, 'motorista.html');
-    if ((m = p.match(/^\/api\/driver\/([a-f0-9]{16,64})(?:\/(position|deliver|clients|stop|stop-remove|stop-move|optimize|status|carry|depot))?$/))) return await driverApi(req, res, m[1], m[2], url);
-    if (!isAdmin(req)) {
-      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Painel de Rotas", charset="UTF-8"', 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end('Acesso restrito. Informe a senha do painel.');
+    res.setHeader('X-Frame-Options', 'DENY');
+    const m = p.match(/^\/m\/([a-f0-9]{16,64})$/), d = p.match(/^\/api\/driver\/([a-f0-9]{16,64})(?:\/(position|deliver|clients|stop|stop-remove|stop-move|optimize|status|carry|depot))?$/);
+    const ses = Users.sessionOf(db, req), go = to => { res.writeHead(302, { Location: to, 'Cache-Control': 'no-store' }); res.end(); };
+    if (p === '/api/login' && req.method === 'POST') return await login(req, res);
+    if (p === '/api/logout' && req.method === 'POST') { if (ses) { delete db.sessions[ses.key]; persist(); } return jsonCookie(res, Users.setCookie(req, '', 0), { ok: true }); }
+    const home = ses ? homeOf(ses.user) : '';
+    if (p === '/login' && req.method === 'GET') return home ? go(home) : sendFile(res, 'login.html');
+    /* Sem login não abre nada: nem o painel, nem o link do motorista, nem os arquivos. */
+    if (!ses) {
+      if (p.startsWith('/api/')) return json(res, 401, { error: 'Seu acesso terminou. Entre de novo.', login: true });
+      return go(p === '/' ? '/login' : '/login?expirou');
     }
-    if (p.startsWith('/api/')) return await adminApi(req, res, url, p);
+    if (p === '/api/me' && req.method === 'GET') return json(res, 200, { login: ses.user.login, role: ses.user.role, exp: ses.exp });
+    if (ses.user.role !== 'admin') {
+      const v = vehicleOf(ses.user);
+      if (d && v && d[1] === v.token) return await driverApi(req, res, d[1], d[2], url);
+      if (p.startsWith('/api/')) throw new HttpError(403, 'Seu usuário não tem acesso a isto.');
+      if (!v) { res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Seu usuário não está ligado a um veículo. Fale com o administrador.'); }
+      return m && m[1] === v.token && req.method === 'GET' ? sendFile(res, 'motorista.html') : go(home);
+    }
+    if (m && req.method === 'GET') return sendFile(res, 'motorista.html');
+    if (d) return await driverApi(req, res, d[1], d[2], url);
+    if (p.startsWith('/api/')) return await adminApi(req, res, url, p, ses);
     if (req.method !== 'GET') throw new HttpError(405, 'Método não permitido.');
     return sendFile(res, p === '/' ? 'index.html' : p.slice(1));
   } catch (e) {
@@ -1858,12 +1963,13 @@ const server = http.createServer(async (req, res) => {
     const saved = await store.load();
     if (saved) db = { ...db, ...saved };
     migrate();
+    await setupUsers();
   } catch (e) {
     console.error('Não foi possível carregar os dados (' + store.kind + '): ' + e.message);
     process.exit(1);
   }
   server.listen(PORT, () => {
-    console.log('Painel de Rotas em http://localhost:' + PORT + ' (dados: ' + store.kind + ')' + (ADMIN_PASSWORD ? '' : '  (ATENÇÃO: sem senha. Defina ADMIN_PASSWORD antes de publicar.)'));
+    console.log('Painel de Rotas em http://localhost:' + PORT + ' (dados: ' + store.kind + ')');
     if (store.temporary) console.error('ATENÇÃO: sem DATABASE_URL, os dados ficam num arquivo temporário e serão apagados quando o servidor reiniciar.');
     resumePending();
     if (A3_TOKEN) pollTrackers();

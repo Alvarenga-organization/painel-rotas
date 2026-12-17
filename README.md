@@ -3,7 +3,7 @@
 Sistema para roteirizar entregas, ver os veículos no mapa em tempo real e importar a planilha do seu sistema.
 
 **O que ele faz**
-- Cadastro de veículos, com um link pessoal para o celular de cada motorista (GPS em tempo real e botão "Entreguei").
+- Cadastro de veículos, com uma página para o celular de cada motorista, com login próprio (GPS em tempo real e botão "Entreguei").
 - Busca de endereço: digite, aperte Enter, escolha o resultado e veja a rota pelas ruas a partir do depósito.
 - Um ou vários depósitos: cada carga (veículo no dia) sai do depósito escolhido pelo painel ou pelo motorista.
 - Cadastro de clientes importado de planilha .xls, .xlsx ou .csv (código, nome e endereço). Ao criar uma entrega, digite o código ou o nome e o sistema sugere o cliente, com o endereço já localizado.
@@ -35,8 +35,8 @@ Os dados ficam num banco Postgres gratuito (Supabase), porque o plano gratuito d
 **Aplicativo (Render)**
 1. Crie uma conta em render.com, clique em **New → Web Service** e escolha este repositório do GitHub.
 2. Build command: `npm install`. Start command: `npm start`. Plano: **Free**.
-3. Em **Environment**, cadastre as variáveis da tabela abaixo (no mínimo `DATABASE_URL`, `ADMIN_PASSWORD` e `CONTACT_EMAIL`).
-4. Abra o endereço `https://...onrender.com` gerado, digite a senha e siga o passo 4 da seção anterior. Na aba **Frota**, copie o link de cada veículo e mande para o motorista.
+3. Em **Environment**, cadastre as variáveis da tabela abaixo (no mínimo `DATABASE_URL`, `USUARIOS_INICIAIS` e `CONTACT_EMAIL`).
+4. Abra o endereço `https://...onrender.com` gerado, entre com o administrador e siga o passo 4 da seção anterior. Os motoristas entram no mesmo endereço, cada um com o próprio login.
 
 **Levar os dados que já estão no seu computador** (PowerShell, nesta pasta):
 ```powershell
@@ -64,7 +64,8 @@ Restaurar também salva o estado atual como backup, então dá para desfazer. De
 | Variável | Para quê | Exemplo |
 |---|---|---|
 | `DATABASE_URL` | Banco Postgres onde ficam os dados. Sem ela, os dados ficam no arquivo `data/data.json` | `postgresql://postgres.xxx:senha@...pooler.supabase.com:5432/postgres` |
-| `ADMIN_PASSWORD` | Senha do painel (obrigatória na nuvem). Usuário: qualquer um. | `uma-senha-forte` |
+| `USUARIOS_INICIAIS` | Usuários criados na primeira vez que o app sobe, separados por `;`. `login:senha` é administrador; `login:senha:PLACA` é o motorista do veículo com essa placa. Depois disso, vale o que está na aba **Usuários** | `Master:senha-forte; Maria:outra-senha:ABC1D23` |
+| `REDEFINIR_SENHA` | Só para quem esqueceu a senha: `login:senhanova`. Reinicie, entre e apague a variável | `Master:nova-senha` |
 | `CONTACT_EMAIL` | Seu e-mail, exigido pelo serviço gratuito de busca de endereços | `voce@empresa.com.br` |
 | `DATA_DIR` | Só sem banco: pasta do arquivo de dados, num disco persistente | `/var/data` |
 | `TOMTOM_API_KEY` | Opcional e grátis (sem cartão). Chave do TomTom para localizar clientes com mais precisão que o OpenStreetMap. Veja "Mais precisão nos endereços" | `AbCdEf...` |
@@ -88,12 +89,21 @@ Cadastre o token na variável `A3_TOKEN` e reinicie o app. A cada 30 segundos o 
 - **"Entreguei":** para aprender a posição do cliente, usa o celular, se estiver compartilhando; senão, o rastreador, só com o veículo parado e posição de até 3 minutos.
 - O token fica só no servidor e nunca vai para o navegador. A API da A3 usa `http://`, sem criptografia entre o servidor e a A3; se eles oferecerem `https://`, troque em `A3_URL`.
 
+## Usuários e login
+Nada abre sem login: nem o painel, nem a página do motorista.
+- **Administrador:** vê e altera tudo. **Motorista:** só as entregas do veículo dele; o link de outro veículo não abre.
+- **O acesso vale 7 dias a partir do login**, mesmo com uso diário. Depois, é preciso entrar de novo.
+- Na aba **Usuários**, o administrador cria, bloqueia e remove usuários, troca senhas e encerra os acessos de um celular perdido. Trocar a senha também tira os aparelhos que estavam dentro.
+- O login não diferencia maiúsculas nem acentos; a senha diferencia. Depois de 5 senhas erradas, o login espera 1 minuto, e o tempo dobra a cada novo erro, até 15 minutos.
+- As senhas não são guardadas, só um código derivado delas (scrypt). **Nunca escreva senhas no código ou neste repositório.**
+- A variável antiga `ADMIN_PASSWORD` não é mais usada. Pode apagar.
+
 ## Vários depósitos
 Na aba **Frota**, cadastre quantos depósitos precisar (nome e endereço, ou "Marcar no mapa"). O primeiro da lista é o **principal**; use "Tornar principal" para trocar.
 
 - **Depósito padrão do veículo:** no cadastro do veículo, escolha de onde a carga dele costuma sair. Sem escolha, sai do principal.
 - **Saída da carga do dia:** com mais de um depósito, a aba **Entregas** mostra o quadro **Saída das cargas**, com o depósito de cada veículo no dia em operação. Mude ali para que a carga daquele dia saia de outro depósito; os outros dias continuam com o padrão.
-- **Pelo motorista:** no link pessoal, o campo **"Esta carga sai do depósito"** faz a mesma escolha para o dia que ele está vendo (hoje ou dias seguintes).
+- **Pelo motorista:** na página dele, o campo **"Esta carga sai do depósito"** faz a mesma escolha para o dia que ele está vendo (hoje ou dias seguintes).
 - A rota de cada veículo sai do depósito da carga e termina nele. Ao trocar o depósito, a rota aberta é refeita na hora.
 - **Otimizar rotas:** cada entrega vai para o depósito mais perto dela, e cada depósito fica com uma parte das entregas proporcional ao número de veículos que saem dele (2 veículos na matriz e 1 na filial: cerca de 2/3 e 1/3). Com a chave do OpenRouteService, a divisão é feita pelas ruas, já considerando o depósito de cada veículo. Escolha a saída das cargas **antes** de otimizar.
 - Remover um depósito: os veículos e as cargas que saíam dele passam a sair do depósito padrão do veículo ou do principal.
@@ -153,8 +163,8 @@ Como as cargas são montadas:
 - Pedido que já virou entrega não é planejado de novo. Para refazer, marque **Replanejar pedidos que já estão no painel e ainda não saíram**.
 - "Otimizar rotas" não mexe nos veículos com cargas planejadas.
 
-## Entregas do dia (link do motorista)
-O link pessoal abre a página **Entregas do dia**, feita para o celular:
+## Entregas do dia (página do motorista)
+Ao entrar com o login dele, o motorista abre a página **Entregas do dia**, feita para o celular:
 - **Dia:** mostra hoje; com ◀ ▶ o motorista confere os dias seguintes (e pode montar a rota deles) ou os anteriores.
 - **Resumo:** quantas entregas foram entregues, não entregues e estão pendentes.
 - **Próxima entrega:** cliente, endereço, telefone (toque para ligar), observações, Waze e Google Maps.
@@ -174,7 +184,7 @@ Aba **Resultados**: escolha o período (dia em operação, semana ou últimos 30
 Aba **Mapa de clientes**: o mapa passa a mostrar todos os clientes cadastrados que têm localização, usando o mesmo endereço e a mesma posição do cadastro. Filtre por estado, cidade e bairro, busque por código, nome ou endereço, ou veja só os que estão nas entregas do dia em operação (pontos maiores, em azul). Clique no ponto para ver nome, endereço, telefone e observação, e use "Incluir nas entregas" para colocar o cliente no dia em operação. Clientes ainda não localizados não aparecem; corrija-os na aba Clientes.
 
 ## Rota montada pelo motorista
-No link pessoal, o motorista pode:
+Na página dele, o motorista pode:
 - **Montar a rota:** buscar clientes do cadastro pelo código ou nome, ou informar nome e endereço de um cliente sem cadastro. Ele só pode tirar da rota as paradas que ele mesmo incluiu.
 - **Mudar a ordem** das visitas com ↑ e ↓.
 - **Otimizar a rota:** o botão "Otimizar minha rota" calcula a ordem mais curta das paradas pendentes, a partir de onde ele está (com a localização compartilhada) ou do depósito, terminando no depósito. Paradas com prioridade alta vêm antes. Paradas sem endereço localizado ficam no fim.
@@ -213,7 +223,6 @@ Se você tiver as duas chaves (Google e TomTom), o Google é usado. A busca grat
 - A precisão de endereços com número varia por cidade. Quando o número não é achado, o sistema marca a entrega como "Posição aproximada".
 - Sem `ORS_API_KEY`, a ordem das paradas é calculada com distância estimada em linha reta; as distâncias e horários exibidos nas rotas vêm do cálculo pelas ruas. Com a chave, a divisão e a ordem também são pelas ruas.
 - "Otimizar minha rota", no celular do motorista, continua usando o cálculo local.
-- Senha única para o painel. Cada motorista acessa só pelo link pessoal; trate o link como senha.
 - Todos os dados ficam num único registro (arquivo ou banco). Serve bem para uma empresa; para várias empresas ou muito volume, o próximo passo seria separar em tabelas.
 - O histórico de entregas não é apagado automaticamente, então o registro cresce com o tempo. Com cerca de 100 entregas por dia isso dá alguns megabytes por ano, sem problema. Para anos de histórico com volume alto, o próximo passo seria guardar as entregas numa tabela própria. O traçado das rotas fica guardado só por 2 dias.
 - O painel recebe em tempo real as entregas dos últimos 14 dias em diante; semanas mais antigas são buscadas ao abrir a semana na aba Semana, e o Planejado x Realizado consulta qualquer período.

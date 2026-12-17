@@ -136,6 +136,7 @@ a.tel{color:var(--accent);font-weight:600}
     </div>
   </section>
 
+  <button class="linkbtn" id="btn-logout" type="button" style="justify-self:center">Sair</button>
 </main>
 
 <script>
@@ -160,6 +161,7 @@ let data = null, day = '', watchId = null, lastPos = null, lastSent = 0, sharing
 async function call(path, body, method) {
   const r = await fetch('/api/driver/' + token + (path ? (path[0] === '?' ? '' : '/') + path : ''), body ? { method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
   const j = await r.json().catch(() => ({}));
+  if (r.status === 401) location.replace('/login?expirou');
   if (!r.ok) throw new Error(j.error || 'Erro ' + r.status);
   return j;
 }
@@ -402,6 +404,7 @@ $('#btn-opt').addEventListener('click', async () => {
     await load();
   } catch (e) { say(e.message); } finally { b.disabled = false; b.textContent = 'Otimizar minha rota'; }
 });
+$('#btn-logout').addEventListener('click', async () => { if (!confirm('Sair do painel neste celular?')) return; await fetch('/api/logout', { method: 'POST' }).catch(() => {}); location.replace('/login'); });
 /* ---------------- GPS ---------------- */
 function setGps(state, text) { $('#dot').className = 'dot ' + state; $('#gpstext').textContent = text; }
 async function send() {

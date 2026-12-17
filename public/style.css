@@ -219,3 +219,6 @@ table.tbl td:first-child{min-width:90px}
 .plissue ul{margin:0;padding-left:18px;font-size:13px;display:grid;gap:5px;overflow-wrap:anywhere}
 .tripsep{padding:8px 2px 6px;font-size:13px;color:var(--muted);border-bottom:1px solid var(--line);background:var(--surface2)}
 .tripsep b{color:var(--ink)}
+
+/* usuário conectado */
+.me{display:inline-flex;align-items:center;gap:8px;font-size:13px}
