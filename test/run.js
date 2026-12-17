@@ -63,6 +63,13 @@ const fake = http.createServer((req, res) => {
     const legs = []; for (let i = 1; i < pts.length; i++) { const d = hav([pts[i - 1][1], pts[i - 1][0]], [pts[i][1], pts[i][0]]) * 1.2; legs.push({ distance: d, duration: d / 8 }); }
     return res.end(JSON.stringify({ code: 'Ok', routes: [{ distance: legs.reduce((s, l) => s + l.distance, 0), duration: legs.reduce((s, l) => s + l.duration, 0), geometry: { type: 'LineString', coordinates: pts }, legs }] }));
   }
+  const mtab = u.pathname.match(/^\/table\/v1\/driving\/(.+)$/);
+  if (mtab) {
+    fake.tableCalls = (fake.tableCalls || 0) + 1;
+    if (fake.tableFail) { res.statusCode = 500; return res.end('{}'); }
+    const pts = mtab[1].split(';').map(p => p.split(',').map(Number)), distances = pts.map(a => pts.map(b => hav([a[1], a[0]], [b[1], b[0]]) * 1.2));
+    return res.end(JSON.stringify({ code: 'Ok', distances, durations: distances.map(r => r.map(x => x / 12)) }));
+  }
   if (u.pathname === '/a3') {
     fake.a3auth = req.headers.authorization;
     if (fake.a3status) { res.statusCode = fake.a3status; return res.end('{}'); }
@@ -647,6 +654,60 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
       assert.strictEqual((await ac('POST', '/api/driver/' + av.token + '/deliver', { id: d1.id })).status, 200);
       fake.a3status = 0;
     } finally { asrv.kill(); }
+
+    {
+    // planejamento da semana pelo relatório de pedidos
+    const Pedidos = require('../public/pedidos.js');
+    const line = (y, ...c) => c.map(([x, s]) => ({ x, y, s }));
+    const ped = (y, n, dt, cli, rows) => [...line(y, [31, n], [74, dt], [130, cli.split(' ')[0]], [160, cli.split(' ').slice(1).join(' ')], [336, 'SÃO PAULO'], [423, '1.000,00'], [467, 'DEP'], [593, '0']), ...line(y - 5, [40, 'Código'], [84, 'Descrição do produto'], [395, 'Quantidade']),
+      ...rows.flatMap(([c, d, q, dev], i) => line(y - 10 - i * 5, [40, c], [84, d], [417, q], [474, '80,00'], [513, '1.000,00'], [597, dev || '0,00']))];
+    const head = y => [...line(y + 5, [185, 'Pedidos de Venda Não faturados de: 01/12/2026 a: 17/12/2026']), ...line(y, [31, 'Pedido'], [74, 'Data'], [130, 'Cliente'], [336, 'Vendedor'], [440, 'Total'])];
+    const pr1 = Pedidos.parse([[...head(500), ...ped(480, '9001', '09/12/2026', '71-LOJA TESTE (ANA)', [['1', 'DOCE ESPETO 2X35X90G', '1.200,00'], ['53', 'DOCE BARRA 20X360G', '10,00', '4,00']]), ...ped(440, '9002', '16/12/2026', '72-OUTRA LOJA 123', [])],
+      [...head(500), ...line(480, [40, '5'], [84, 'GRANEL 100X90G'], [417, '5,00'], [474, '1,00'], [513, '5,00'], [597, '0,00']), ...line(100, [30, 'Quantidade de pedidos'], [130, '2'], [200, 'A vista']), ...line(90, [30, 'Quantidade vendida'], [130, '1.215,00'], [200, 'Quantidade devolvida'], [300, '4,00'])]]);
+    assert.deepStrictEqual(pr1.orders.map(o => [o.number, o.date, o.code, o.client, o.boxes]), [['9001', '2026-12-09', '71', 'LOJA TESTE (ANA)', 1206], ['9002', '2026-12-16', '72', 'OUTRA LOJA 123', 5]]);
+    assert.deepStrictEqual(pr1.reported, { orders: 2, boxes: 1211 }); ok('relatório do ERP: lê pedidos, junta itens que passam de página e desconta devolução');
+
+    const pdir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotasp-')), pport = port + 700;
+    const pc = (i, lat, lng, o = {}) => ({ id: 'c' + i.toString(16).padStart(4, '0'), code: String(i), name: 'CLIENTE NUMERO ' + i, address: 'Rua ' + i, notes: '', lat, lng, geoStatus: 'ok', approx: false, city: 'X', bairro: '', ...o });
+    fs.writeFileSync(path.join(pdir, 'data.json'), JSON.stringify({
+      vehicles: [{ id: 'aa01', name: 'Van A', token: 'a'.repeat(24), active: true, kind: 'van', status: 'livre' }, { id: 'aa02', name: 'Van B', token: 'b'.repeat(24), active: true, kind: 'van', status: 'livre' }],
+      depots: [{ id: 'dd01', name: 'Matriz', address: 'M', lat: -23.4, lng: -47.0, label: 'M' }], deliveries: [],
+      clients: [...Array.from({ length: 16 }, (_, i) => pc(i + 1, -23.4 - (i % 4) * 0.02 - (i > 7 ? 0.3 : 0), -46.8 + (i % 3) * 0.02)), pc(50, -11.8, -55.5), pc(51, null, null, { geoStatus: 'falhou' }), pc(52, -23.5, -46.9, { name: 'FULANO BELTRANO' })]
+    }));
+    const psrv = spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: pport, DATA_DIR: pdir, ADMIN_PASSWORD: '', A3_TOKEN: '', OSRM_URL: 'http://localhost:' + fport, NOMINATIM_URL: 'http://localhost:' + fport, PHOTON_URL: '' }, stdio: ['ignore', 'ignore', 'ignore'] });
+    try {
+      const pb = 'http://localhost:' + pport, pa = async (m, p, b) => { const x = await fetch(pb + p, { method: m, headers: { 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); return { status: x.status, body: await x.json() }; };
+      for (let i = 0; i < 50; i++) { try { await fetch(pb + '/healthz'); break; } catch (e) { await wait(100); } }
+      const t0 = (await pa('GET', '/api/state')).body.today, plus = k => { const d = new Date(t0 + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + k); return d.toISOString().slice(0, 10); };
+      const od = (n, code, boxes, client) => ({ number: String(n), date: '2026-12-09', code: String(code), client: client || 'CLIENTE NUMERO ' + code, boxes });
+      const orders = [...Array.from({ length: 16 }, (_, i) => od(100 + i, i + 1, 100)), od(200, 1, 5), od(300, 50, 70), od(301, 51, 10), od(302, 99, 20), od(303, 52, 10, 'OUTRO NOME QUALQUER')];
+      const body = { orders, vans: ['aa01', 'aa02'], days: [plus(1), plus(2)], cap: 420, tripsPerDay: 2, workH: 10, stopMin: 10, maxKm: 200 };
+      let q = (await pa('POST', '/api/plan', body)).body;
+      assert.strictEqual(q.loads.length, 4); assert.strictEqual(q.totals.boxes, 1615); assert.ok(q.loads.every(l => l.boxes <= 420 && l.pct >= 80 && l.level === 'ok' && l.free === 420 - l.boxes));
+      assert.ok(q.loads.every(l => l.date === plus(1))); assert.deepStrictEqual(q.loads.map(l => l.vehicleId + l.trip), ['aa011', 'aa012', 'aa021', 'aa022']);
+      assert.strictEqual(q.loads.flatMap(l => l.items).find(i => i.code === '1').boxes, 105); ok('planejar: menor número de viagens, sem passar da capacidade, com duas viagens por van no dia');
+      assert.deepStrictEqual(q.pending.map(p => p.code).sort(), ['50', '51', '99']); assert.match(q.pending.find(p => p.code === '50').reason, /Fora do alcance/); assert.strictEqual(q.warnings.length, 1); ok('planejar: separa cliente sem cadastro, sem localização ou longe demais e avisa nome diferente');
+      const big = (await pa('POST', '/api/plan', { ...body, orders: [od(400, 2, 900)] })).body; assert.deepStrictEqual(big.loads.map(l => l.boxes).sort(), [420, 420, 60].sort()); assert.ok(big.loads.some(l => l.level === 'bad')); ok('planejar: pedido maior que a van é dividido, e carga muito vazia não é recomendada');
+      const long = (await pa('POST', '/api/plan', { ...body, workH: 2, days: [plus(1)] })).body; assert.ok(long.loads.some(l => /jornada/.test(l.why.join()))); ok('planejar: avisa quando o dia da van passa da jornada');
+      const few = (await pa('POST', '/api/plan', { ...body, vans: ['aa01'], days: [plus(1)] })).body; assert.strictEqual(few.loads.length, 2); assert.ok(few.left.length > 0); ok('planejar: o que não cabe nos dias escolhidos fica listado');
+      fake.tableFail = true; const est = (await pa('POST', '/api/plan', { ...body, orders: orders.slice(0, 5) })).body; fake.tableFail = false; assert.strictEqual(est.estimated, true); ok('planejar: sem o serviço de ruas, estima em linha reta');
+      const mvKey = q.loads[0].items[0].key, mv = (await pa('POST', '/api/plan', { ...body, loads: q.loads.map(l => ({ vehicleId: l.vehicleId, date: l.date, trip: l.trip, keys: l.items.map(i => i.key).filter(k => k !== mvKey) })) })).body;
+      assert.strictEqual(mv.left.length, 1); assert.strictEqual(mv.left[0].key, mvKey); ok('planejar: ajuste à mão refaz as contas');
+      const send = { loads: q.loads.map(l => ({ vehicleId: l.vehicleId, date: l.date, trip: l.trip, items: l.items })) };
+      let ap = await pa('POST', '/api/plan/apply', send); assert.strictEqual(ap.status, 200); assert.strictEqual(ap.body.created, 17);
+      assert.strictEqual((await pa('POST', '/api/plan/apply', send)).status, 409); ok('planejar: envia para o painel uma vez só');
+      await wait(900);
+      const ds = (await pa('GET', '/api/state')).body.deliveries.filter(d => d.vehicleId === 'aa01').sort((a, b) => a.order - b.order);
+      assert.deepStrictEqual(ds.map(d => d.trip), ds.map(d => d.trip).slice().sort()); assert.ok(ds.every((d, i) => d.order === i + 1 && d.boxes > 0 && d.etaMin !== null));
+      const geo = (await pa('GET', '/api/routes?date=' + plus(1))).body.aa01.geometry; assert.strictEqual(geo.filter(p => p[0] === -23.4 && p[1] === -47).length, 3); ok('rota com duas viagens volta ao depósito para carregar');
+      assert.strictEqual((await pa('POST', '/api/optimize', { date: plus(1) })).status, 400); ok('"Otimizar rotas" não desmonta as cargas planejadas');
+      const e1 = ds.filter(d => d.trip === 1).pop(); assert.strictEqual((await pa('POST', '/api/driver/' + 'a'.repeat(24) + '/stop-move', { id: e1.id, dir: 1 })).status, 400); ok('motorista não mistura paradas de viagens diferentes');
+      q = (await pa('POST', '/api/plan', body)).body; assert.strictEqual(q.loads.length, 0); assert.strictEqual(q.already.length, 18);
+      q = (await pa('POST', '/api/plan', { ...body, days: [plus(2)], replan: true })).body; assert.strictEqual(q.loads.length, 4);
+      ap = await pa('POST', '/api/plan/apply', { replan: true, loads: q.loads }); assert.strictEqual(ap.body.replaced, 17);
+      const after = (await pa('GET', '/api/state')).body.deliveries; assert.strictEqual(after.length, 17); assert.ok(after.every(d => d.date === plus(2))); ok('planejar: pedido já no painel não duplica, e dá para replanejar');
+    } finally { psrv.kill(); }
+    }
 
     // persistência
     await wait(500); const saved = JSON.parse(fs.readFileSync(path.join(dir, 'data.json'), 'utf8'));

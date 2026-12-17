@@ -41,6 +41,7 @@
     <aside class="side">
       <div class="tabs" role="tablist">
         <button role="tab" id="t-del" aria-selected="true" aria-controls="p-del" type="button">Entregas</button>
+        <button role="tab" id="t-plan" aria-selected="false" aria-controls="p-plan" type="button">Planejar</button>
         <button role="tab" id="t-week" aria-selected="false" aria-controls="p-week" type="button">Semana</button>
         <button role="tab" id="t-res" aria-selected="false" aria-controls="p-res" type="button">Resultados</button>
         <button role="tab" id="t-imp" aria-selected="false" aria-controls="p-imp" type="button">Clientes</button>
@@ -89,6 +90,31 @@
             <button class="btn small" id="btn-delopen" type="button">Excluir pendentes do dia</button>
           </div>
         </div>
+      </div>
+
+      <div class="panel" id="p-plan" role="tabpanel" aria-labelledby="t-plan" hidden>
+        <div class="card">
+          <h3>1. Relatório de pedidos (PDF)</h3>
+          <p class="hint">Use o relatório "Pedidos de Venda Não faturados" do ERP. Pode escolher mais de um; pedido repetido conta uma vez só.</p>
+          <div class="field"><label for="pl-file">Arquivo PDF</label><input id="pl-file" type="file" accept=".pdf,application/pdf" multiple></div>
+          <p id="pl-read" class="hint" role="status"></p>
+        </div>
+        <form class="card" id="pl-form" hidden>
+          <h3>2. Vans e dias</h3>
+          <div class="field"><span class="lblx">Veículos</span><div class="checks" id="pl-vans"></div></div>
+          <div class="field"><span class="lblx">Dias de entrega</span><div class="checks" id="pl-days"></div></div>
+          <div class="two">
+            <div class="field"><label for="pl-cap">Caixas por viagem</label><input id="pl-cap" type="number" min="1" value="420" required></div>
+            <div class="field"><label for="pl-trips">Viagens por van/dia (máx.)</label><input id="pl-trips" type="number" min="1" max="6" value="2" required></div>
+            <div class="field"><label for="pl-work">Jornada da van (horas)</label><input id="pl-work" type="number" min="1" max="24" step="0.5" value="10" required></div>
+            <div class="field"><label for="pl-stop">Minutos por parada</label><input id="pl-stop" type="number" min="0" max="240" value="10" required></div>
+          </div>
+          <div class="field"><label for="pl-max">Distância máxima do depósito (km, linha reta)</label><input id="pl-max" type="number" min="1" value="200" required></div>
+          <div class="checks"><label><input type="checkbox" id="pl-replan"> Replanejar pedidos que já estão no painel e ainda não saíram</label></div>
+          <p class="hint">O tempo soma a estrada com 30% de trânsito, os minutos por parada, 10 min a cada 100 caixas descarregadas e 30 min para carregar entre as viagens.</p>
+          <button class="btn primary" id="pl-go" type="submit">Gerar proposta</button>
+        </form>
+        <div id="pl-out" class="plout"></div>
       </div>
 
       <div class="panel" id="p-week" role="tabpanel" aria-labelledby="t-week" hidden>
@@ -237,6 +263,7 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="/clean.js"></script>
+<script src="/pedidos.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

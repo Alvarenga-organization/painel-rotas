@@ -138,6 +138,21 @@ Cada entrega tem a **data em que deve ser feita**. No alto do mapa fica o **Dia 
 
 Entregas criadas antes desta versão entraram no dia em que o sistema foi atualizado (as já entregues, no dia da entrega).
 
+## Planejar a semana pelo relatório de pedidos (PDF)
+Aba **Planejar**:
+1. Escolha o PDF do relatório **"Pedidos de Venda Não faturados"** do ERP (um ou mais). O painel lê número, data, código do cliente e caixas de cada pedido, soma os itens e confere com o total impresso no fim do relatório. O arquivo é lido no seu navegador e não é guardado.
+2. Confira vans, dias, caixas por viagem (padrão 420), viagens por van por dia (padrão 2) e a jornada, e aperte **Gerar proposta**.
+3. Cada carga mostra van, dia, viagem, clientes na ordem da rota, caixas, ocupação, espaço livre, km, tempo e a avaliação. Use **Mover…** para trocar um cliente de carga; as contas são refeitas.
+4. **Enviar para o painel** cria as entregas, com a rota e a lista do motorista separadas por viagem.
+
+Como as cargas são montadas:
+- Primeiro, o menor número de viagens que comporta as caixas (melhor ocupação); depois, a combinação que roda menos. Os pedidos do mesmo cliente vão juntos, e os mais antigos saem antes. Pedido maior que a van é dividido.
+- Duas viagens no mesmo dia só quando cabem na jornada: estrada com 30% de trânsito, minutos por parada, 10 min a cada 100 caixas e 30 min para carregar entre as viagens.
+- **Viável:** 80% de ocupação ou mais. **Com atenção:** de 60% a 80%, ou o dia da van passa da jornada. **Não recomendada:** abaixo de 60%, acima da capacidade ou mais viagens que o máximo.
+- Ficam **fora do plano**, com o motivo: cliente que não está no cadastro, sem localização ou longe demais do depósito (padrão 200 km em linha reta).
+- Pedido que já virou entrega não é planejado de novo. Para refazer, marque **Replanejar pedidos que já estão no painel e ainda não saíram**.
+- "Otimizar rotas" não mexe nos veículos com cargas planejadas.
+
 ## Entregas do dia (link do motorista)
 O link pessoal abre a página **Entregas do dia**, feita para o celular:
 - **Dia:** mostra hoje; com ◀ ▶ o motorista confere os dias seguintes (e pode montar a rota deles) ou os anteriores.

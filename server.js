@@ -11,6 +11,7 @@ const crypto = require('crypto');
 const Clean = require('./public/clean.js');
 const { createStore } = require('./storage.js');
 const A3 = require('./rastreador.js');
+const Plan = require('./planejamento.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -52,6 +53,7 @@ const FIX_AGREE_KM = 0.04;         // duas entregas em dias diferentes a menos d
 const FIX_DEPOT_KM = 0.15;         // "Entreguei" tocado no depósito não conta
 const FIX_MAX_JUMP_KM = 3;         // nem a mais de 3 km da posição atual do cliente
 const SERVICE_MIN = 4;
+const LOAD_MIN = 30;               // carregar a van de novo no depósito, entre uma viagem e outra
 const SPEED_KMH = 30;
 const DETOUR = 1.3;
 const PRIO_PEN = 1.5;
@@ -168,6 +170,11 @@ const STATUSES = ['pendente', 'em_andamento', 'entregue', 'nao_entregue'];
 const FAIL_REASONS = ['Cliente ausente', 'Estabelecimento fechado', 'Endereço não encontrado', 'Recusado pelo cliente', 'Sem tempo / fora do horário', 'Problema com o veículo', 'Outro'];
 const RESCHEDULED = 'Reagendada';
 const routeKey = (vid, day) => vid + '@' + day;
+
+/* ---------------- viagens (cargas) ---------------- */
+/* Um veículo pode fazer mais de uma viagem no dia, voltando ao depósito para carregar. d.trip = 1, 2...; 0 ou vazio conta como 1. */
+const tripOf = d => d.trip || 1;
+const lastTrip = (vid, day) => db.deliveries.reduce((t, d) => (d.vehicleId === vid && d.date === day ? Math.max(t, d.trip || 0) : t), 0);
 
 /* ---------------- depósitos ---------------- */
 /* Pode haver vários depósitos. O primeiro da lista é o principal.
@@ -789,11 +796,13 @@ let optimizing = false;
 async function optimize(day) {
   if (!db.depots.length) throw new HttpError(400, 'Cadastre o depósito na aba Frota.');
   /* Veículos cuja rota do dia foi montada pelo próprio motorista ficam de fora: a ordem dele é respeitada. */
+  /* Os que têm cargas planejadas (aba Planejar) também. */
   const own = driverOwned(day);
+  for (const d of db.deliveries) if (d.trip && d.date === day && isOpen(d) && d.vehicleId) own.add(d.vehicleId);
   const vs = db.vehicles.filter(v => v.active && !own.has(v.id));
   const movable = d => d.date === day && d.status === 'pendente' && !(d.vehicleId && own.has(d.vehicleId));
   const ps = db.deliveries.filter(d => movable(d) && d.geoStatus === 'ok');
-  if (!vs.length) throw new HttpError(400, own.size ? 'Todos os veículos ativos estão com a rota montada pelo motorista.' : 'Cadastre e ative ao menos um veículo.');
+  if (!vs.length) throw new HttpError(400, own.size ? 'Todos os veículos ativos estão com a rota montada pelo motorista ou com cargas planejadas, que já estão na melhor ordem.' : 'Cadastre e ative ao menos um veículo.');
   if (!ps.length) throw new HttpError(400, 'Não há entregas pendentes com endereço localizado em ' + fmtDay(day) + '.');
   if (optimizing) throw new HttpError(409, 'Já existe uma otimização em andamento.');
   optimizing = true;
@@ -847,7 +856,7 @@ function driverOwned(day) {
 /* Numera as paradas do veículo no dia: concluídas primeiro (na ordem em que estavam), depois as abertas. */
 function renumber(vid, day) {
   db.deliveries.filter(d => d.vehicleId === vid && d.date === day)
-    .sort((a, b) => (isOpen(a) === isOpen(b) ? 0 : isOpen(a) ? 1 : -1) || a.order - b.order)
+    .sort((a, b) => (isOpen(a) === isOpen(b) ? 0 : isOpen(a) ? 1 : -1) || tripOf(a) - tripOf(b) || a.order - b.order)
     .forEach((d, i) => { d.order = i + 1; });
 }
 /* O painel inclui (ou move) uma entrega na rota de um veículo, no fim das paradas abertas do dia da entrega.
@@ -855,7 +864,7 @@ function renumber(vid, day) {
 function assignToVehicle(d, vid) {
   const old = d.vehicleId && db.vehicles.some(v => v.id === d.vehicleId) ? d.vehicleId : null;
   if (!vid) {
-    Object.assign(d, { vehicleId: null, order: 0, etaMin: null, legKm: null, byDriver: false });
+    Object.assign(d, { vehicleId: null, order: 0, etaMin: null, legKm: null, byDriver: false, trip: 0 });
     if (old) { renumber(old, d.date); scheduleRoute(old, d.date); }
     return;
   }
@@ -864,9 +873,16 @@ function assignToVehicle(d, vid) {
   if (!isOpen(d)) throw new HttpError(400, 'Esta entrega já foi concluída.');
   const last = db.deliveries.filter(x => x.vehicleId === vid && x.date === d.date && x !== d).reduce((t, x) => Math.max(t, x.order || 0), 0);
   const own = driverOwned(d.date).has(vid);
-  Object.assign(d, { vehicleId: vid, order: last + 1, etaMin: null, legKm: null, byDriver: own });
+  Object.assign(d, { trip: lastTrip(vid, d.date), vehicleId: vid, order: last + 1, etaMin: null, legKm: null, byDriver: own });
   renumber(vid, d.date); scheduleRoute(vid, d.date);
   if (old) { renumber(old, d.date); scheduleRoute(old, d.date); }
+}
+/* A próxima parada é de uma viagem nova e o veículo ainda não passou no depósito depois da última entrega? */
+function mustReload(v, next, day) {
+  if (next.status === 'em_andamento') return false;
+  const closed = db.deliveries.filter(d => d.vehicleId === v.id && d.date === day && !isOpen(d) && (d.deliveredAt || d.failedAt));
+  if (!closed.length || closed.some(d => tripOf(d) >= tripOf(next))) return false;
+  return !(v.depotAt && v.depotAt > Math.max(...closed.map(d => d.deliveredAt || d.failedAt)));
 }
 const routeTimers = new Map(), routeBusy = new Set();
 function scheduleRoute(vid, day) {
@@ -882,22 +898,25 @@ async function routeVehicle(vid, day) {
   if (!v) return;
   routeBusy.add(k);
   try {
-    const order = db.deliveries.filter(d => d.vehicleId === vid && d.date === day && isOpen(d) && d.geoStatus === 'ok').sort((a, b) => a.order - b.order);
+    const order = db.deliveries.filter(d => d.vehicleId === vid && d.date === day && isOpen(d) && d.geoStatus === 'ok').sort((a, b) => tripOf(a) - tripOf(b) || a.order - b.order);
     if (!order.length) { delete db.routes[k]; changed(); broadcast('routes', { at: Date.now(), date: day }); return; }
     /* O GPS só vale como ponto de partida na rota de hoje. */
     const dp = depotFor(vid, day);
     const start = roadPos(v, day) || dp || order[0];
     const end = dp || order[order.length - 1];
-    const pts = [start, ...order, end];
+    /* Entre uma viagem e outra, o veículo volta ao depósito para carregar. */
+    const seq = [];
+    order.forEach((d, i) => { if (dp && (i ? tripOf(d) !== tripOf(order[i - 1]) : mustReload(v, d, day))) seq.push({ at: dp }); seq.push({ at: d, d }); });
+    const pts = [start, ...seq.map(x => x.at), end], extraS = seq.reduce((t, x) => t + (x.d ? SERVICE_MIN : LOAD_MIN) * 60, 0);
+    const walk = legs => { let cum = 0, km = 0; seq.forEach((x, j) => { cum += legs[j].min; km += legs[j].km; if (x.d) { x.d.etaMin = Math.round(cum); x.d.legKm = km; km = 0; cum += SERVICE_MIN; } else cum += LOAD_MIN; }); };
     try {
       const rt = await osrmRoute(pts);
-      let cum = 0;
-      order.forEach((d, j) => { cum += rt.legs[j].durationS / 60; d.etaMin = Math.round(cum); d.legKm = rt.legs[j].distanceM / 1000; cum += SERVICE_MIN; });
-      db.routes[k] = { geometry: rt.geometry, distanceM: rt.distanceM, durationS: rt.durationS + order.length * SERVICE_MIN * 60, byDriver: true };
+      walk(rt.legs.map(l => ({ min: l.durationS / 60, km: l.distanceM / 1000 })));
+      db.routes[k] = { geometry: rt.geometry, distanceM: rt.distanceM, durationS: rt.durationS + extraS, byDriver: true };
     } catch (e) {
-      let cum = 0, cur = start;
-      order.forEach(d => { const km = dist(cur, d); cum += km / SPEED_KMH * 60; d.etaMin = Math.round(cum); d.legKm = km; cum += SERVICE_MIN; cur = d; });
-      db.routes[k] = { geometry: pts.map(x => [x.lat, x.lng]), distanceM: pathKm(start, order, end) * 1000, durationS: cum * 60, straight: true, byDriver: true };
+      const legs = pts.slice(1).map((x, i) => { const km = dist(pts[i], x); return { km, min: km / SPEED_KMH * 60 }; });
+      walk(legs);
+      db.routes[k] = { geometry: pts.map(x => [x.lat, x.lng]), distanceM: legs.reduce((t, l) => t + l.km, 0) * 1000, durationS: legs.reduce((t, l) => t + l.min, 0) * 60 + extraS, straight: true, byDriver: true };
     }
     changed(); broadcast('routes', { at: Date.now(), date: day });
   } finally { routeBusy.delete(k); }
@@ -945,7 +964,7 @@ function applyTrackers() {
       /* Saída do depósito: visto no depósito hoje e depois fora dele. Voltou, zera. */
       if (dayOf(rec.at) === t0) {
         const before = v.outDay + '|' + v.depotDay;
-        if (nearDepot(rec)) { v.depotDay = t0; v.outDay = ''; } else if (v.depotDay === t0) v.outDay = t0;
+        if (nearDepot(rec)) { v.depotDay = t0; v.outDay = ''; v.depotAt = rec.at; } else if (v.depotDay === t0) v.outDay = t0;
         if (before !== v.outDay + '|' + v.depotDay) persistNeeded = true;
       }
     } else delete v.tracker;
@@ -976,7 +995,7 @@ async function pollTrackers() {
 /* ---------------- fechamento do dia: enviar o que não foi entregue para o dia seguinte ---------------- */
 /* A entrega do dia fica no histórico como "não entregue" (motivo "Reagendada" se ainda estava aberta)
    e uma cópia pendente é criada no dia seguinte, no mesmo veículo. vid limita a um veículo (link do motorista). */
-const COPY_FIELDS = ['client', 'address', 'notes', 'priority', 'clientId', 'code', 'lat', 'lng', 'label', 'approx', 'geoStatus', 'geoError', 'addedByDriver', 'byDriver'];
+const COPY_FIELDS = ['client', 'address', 'notes', 'priority', 'clientId', 'code', 'lat', 'lng', 'label', 'approx', 'geoStatus', 'geoError', 'addedByDriver', 'byDriver', 'boxes', 'orders'];
 function carryOver(day, vid) {
   /* Dia seguinte; para um dia já passado, vai para hoje (não adianta reagendar para o passado). */
   const t = today(), next = addDays(day, 1) < t ? t : addDays(day, 1), now = Date.now(), vehs = new Set();
@@ -991,7 +1010,7 @@ function carryOver(day, vid) {
       for (const f of COPY_FIELDS) if (d[f] !== undefined) copy[f] = d[f];
       if (d.vehicleId && db.vehicles.some(v => v.id === d.vehicleId)) {
         const last = db.deliveries.filter(x => x.vehicleId === d.vehicleId && x.date === next).reduce((t, x) => Math.max(t, x.order || 0), 0);
-        Object.assign(copy, { vehicleId: d.vehicleId, order: last + 1 });
+        Object.assign(copy, { vehicleId: d.vehicleId, order: last + 1, trip: lastTrip(d.vehicleId, next) });
         vehs.add(d.vehicleId);
       } else copy.byDriver = false;
       db.deliveries.push(copy); created++;
@@ -1130,6 +1149,150 @@ function searchClients(qRaw, limit = 8) {
   }
   scored.sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name, 'pt-BR'));
   return scored.slice(0, limit).map(([, c]) => c);
+}
+
+/* ---------------- planejamento da semana (relatório de pedidos do ERP) ---------------- */
+const PLAN_TRAFFIC = 1.3;   // o tempo do mapa é sem trânsito: 30% a mais
+const PLAN_BOX_MIN = 0.1;   // descarregar: 10 minutos a cada 100 caixas, além dos minutos por parada
+/* Tempos (min, com trânsito) e distâncias (km) pelas ruas entre todos os pontos. Sem o serviço, estima em linha reta. */
+let planMatrix = { key: '' };
+async function travelMatrix(pts) {
+  const key = pts.map(p => p.lat + ',' + p.lng).join(';');
+  if (planMatrix.key === key) return planMatrix;
+  if (pts.length <= 100) {
+    try {
+      const r = await fetch(OSRM_URL + '/table/v1/driving/' + pts.map(p => p.lng + ',' + p.lat).join(';') + '?annotations=duration,distance', { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(30000) });
+      if (!r.ok) throw new Error('http ' + r.status);
+      const j = await r.json();
+      if (j.code !== 'Ok' || !j.distances || [...j.durations, ...j.distances].some(row => row.some(x => x === null))) throw new Error('resposta incompleta');
+      return (planMatrix = { key, min: j.durations.map(row => row.map(x => x / 60 * PLAN_TRAFFIC)), km: j.distances.map(row => row.map(x => x / 1000)), estimated: false });
+    } catch (e) { console.error('Tempos entre clientes indisponíveis, usando linha reta: ' + e.message); }
+  }
+  const km = pts.map(a => pts.map(b => dist(a, b)));
+  return { key: '', km, min: km.map(row => row.map(x => x / 45 * 60 * PLAN_TRAFFIC)), estimated: true };
+}
+/* Situação dos pedidos que já viraram entrega no painel. */
+function knownOrders() {
+  const m = new Map();
+  for (const d of db.deliveries) for (const n of d.orders || []) {
+    if (d.status === 'entregue') m.set(n, { state: 'entregue', date: d.date });
+    else if (isOpen(d) && (m.get(n) || {}).state !== 'entregue') m.set(n, { state: d.status === 'pendente' ? 'painel' : 'andamento', date: d.date });
+  }
+  return m;
+}
+const nameWords = s => norm(s).split(/[^a-z0-9]+/).filter(w => w.length >= 4);
+async function planWeek(b) {
+  const n = (v, d, lo, hi) => { const x = num(v); return x === null ? d : Math.min(hi, Math.max(lo, x)); };
+  const cap = Math.round(n(b.cap, 420, 1, 100000)), maxKm = n(b.maxKm, 200, 1, 5000);
+  const o = { cap, tripsPerDay: Math.round(n(b.tripsPerDay, 2, 1, 6)), workMin: n(b.workH, 10, 1, 24) * 60, stopMin: n(b.stopMin, 10, 0, 240), boxMin: PLAN_BOX_MIN, loadMin: LOAD_MIN };
+  const vans = (Array.isArray(b.vans) ? b.vans : []).map(id => db.vehicles.find(v => v.id === id)).filter(Boolean);
+  const days = [...new Set((Array.isArray(b.days) ? b.days : []).filter(d => validDay(d) && d >= today()))].sort().slice(0, 31);
+  if (!vans.length) throw new HttpError(400, 'Escolha ao menos uma van.');
+  if (!days.length) throw new HttpError(400, 'Escolha ao menos um dia, de hoje em diante.');
+  const depot = depotFor(vans[0].id, days[0]);
+  if (!depot) throw new HttpError(400, 'Cadastre o depósito na aba Frota.');
+  const rows = new Map();
+  for (const r of (Array.isArray(b.orders) ? b.orders : []).slice(0, 2000)) {
+    const number = str(r && r.number, 20), boxes = Math.ceil(num(r && r.boxes) || 0);
+    if (number && !rows.has(number)) rows.set(number, { number, boxes, code: str(r.code, 40), client: str(r.client, 120) || 'Sem nome', date: validDay(r.date) ? r.date : today() });
+  }
+  if (!rows.size) throw new HttpError(400, 'Nenhum pedido para planejar.');
+  /* Junta os pedidos do mesmo cliente e separa o que não dá para planejar. */
+  const known = knownOrders(), byCode = new Map(db.clients.filter(c => c.code).map(c => [norm(c.code), c])), groups = new Map(), pending = [], already = [], warnings = [];
+  for (const r of rows.values()) {
+    const k = known.get(r.number);
+    if (k && !(k.state === 'painel' && b.replan === true)) { already.push({ number: r.number, client: r.client, boxes: r.boxes, state: k.state, date: k.date }); continue; }
+    if (r.boxes <= 0) { pending.push({ code: r.code, client: r.client, boxes: 0, orders: [r.number], reason: 'Pedido sem caixas' }); continue; }
+    const g = groups.get(r.code) || { code: r.code, client: r.client, boxes: 0, orders: [], date: r.date };
+    g.boxes += r.boxes; g.orders.push(r.number); if (r.date < g.date) g.date = r.date;
+    groups.set(r.code, g);
+  }
+  const units = [];
+  for (const g of groups.values()) {
+    const c = byCode.get(norm(g.code)), out = { code: g.code, client: g.client, boxes: g.boxes, orders: g.orders };
+    if (!c) { pending.push({ ...out, reason: 'Cliente não está no cadastro do painel. Importe a planilha de clientes de novo.' }); continue; }
+    if (c.geoStatus !== 'ok' || !validLat(num(c.lat)) || !validLng(num(c.lng))) { pending.push({ ...out, address: c.address, reason: 'Endereço ainda não localizado no mapa.' }); continue; }
+    const far = hav(depot, c);
+    if (far > maxKm) { pending.push({ ...out, address: c.address, reason: 'Fora do alcance das vans: ' + Math.round(far) + ' km em linha reta do depósito. Confira o endereço.' }); continue; }
+    const words = nameWords(c.name);
+    if (words.length && nameWords(g.client).length && !nameWords(g.client).some(w => words.includes(w))) warnings.push('Código ' + g.code + ': no relatório é "' + g.client + '" e no cadastro do painel é "' + c.name + '". Confira se é o mesmo cliente.');
+    /* Pedido maior que a van: divide em cargas cheias e o resto. */
+    for (let left = g.boxes, part = 1; left > 0; left -= cap, part++) units.push({ key: c.id + (part > 1 ? '#' + part : ''), clientId: c.id, code: g.code, client: c.name, city: c.city || '', bairro: c.bairro || '', address: c.address, approx: !!c.approx, lat: c.lat, lng: c.lng, boxes: Math.min(left, cap), orders: g.orders, date: g.date });
+  }
+  const mx = await travelMatrix([depot, ...units]), min = mx.min, idx = new Map(units.map((u, i) => [u.key, i]));
+  const serve = q => q.reduce((t, i) => t + o.stopMin + units[i].boxes * o.boxMin, 0);
+  const along = (m, r) => r.reduce((t, i, j) => t + m[j ? r[j - 1] + 1 : 0][i + 1], 0) + (r.length ? m[r[r.length - 1] + 1][0] : 0);
+  const loads = []; let left = [];
+  if (Array.isArray(b.loads)) {
+    /* Proposta ajustada à mão: mantém as cargas e só refaz a ordem e as contas. */
+    const used = new Set();
+    for (const l of b.loads.slice(0, 500)) {
+      const r = (Array.isArray(l.keys) ? l.keys : []).filter(k => idx.has(k) && !used.has(k)).map(k => (used.add(k), idx.get(k)));
+      if (r.length && vans.some(v => v.id === l.vehicleId) && days.includes(l.date)) loads.push({ vehicleId: l.vehicleId, date: l.date, trip: Math.max(1, Math.round(num(l.trip) || 1)), r: Plan.twoOpt(r.map(i => i + 1), min).map(i => i - 1) });
+      else r.forEach(i => used.delete(units[i].key));
+    }
+    left = units.map((u, i) => i).filter(i => !used.has(units[i].key));
+  } else if (units.length) {
+    const dayNo = u => Date.parse(u.date) / 864e5;
+    const trips = Plan.solve(units, min, o).map(r => ({ r, min: along(min, r) + serve(r), age: Math.min(...r.map(i => dayNo(units[i]))), avg: r.reduce((t, i) => t + dayNo(units[i]), 0) / r.length }));
+    const s = Plan.schedule(trips, vans.length * days.length, o);
+    s.bins.forEach((bin, i) => bin.forEach((t, j) => loads.push({ vehicleId: vans[i % vans.length].id, date: days[Math.floor(i / vans.length)], trip: j + 1, r: trips[t].r })));
+    left = s.rest.flatMap(t => trips[t].r);
+  }
+  const vi = id => vans.findIndex(v => v.id === id);
+  loads.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0) || vi(x.vehicleId) - vi(y.vehicleId) || x.trip - y.trip);
+  /* Renumera as viagens (uma pode ter ficado vazia no ajuste) e avalia. */
+  const count = new Map(), dayMin = new Map();
+  for (const l of loads) {
+    const k = routeKey(l.vehicleId, l.date); l.trip = (count.get(k) || 0) + 1; count.set(k, l.trip);
+    l.minutes = along(min, l.r) + serve(l.r); l.km = along(mx.km, l.r); l.boxes = l.r.reduce((t, i) => t + units[i].boxes, 0);
+    dayMin.set(k, (dayMin.get(k) || 0) + l.minutes + (l.trip > 1 ? LOAD_MIN : 0));
+  }
+  const pub = i => { const { lat, lng, date, ...u } = units[i]; return { ...u, since: date }; };
+  const out = loads.map(l => {
+    const k = routeKey(l.vehicleId, l.date), pct = l.boxes / cap, total = dayMin.get(k), why = [];
+    let level = 'ok';
+    if (pct > 1) { level = 'bad'; why.push('passa da capacidade em ' + (l.boxes - cap) + ' caixas'); }
+    else if (pct < 0.6) { level = 'bad'; why.push('ocupação muito baixa: espere mais pedidos ou junte com outra carga'); }
+    else if (pct < Plan.LOW) { level = 'warn'; why.push('ocupação abaixo de 80%: sobra espaço para mais pedidos'); }
+    if (l.trip > o.tripsPerDay) { level = 'bad'; why.push('mais de ' + o.tripsPerDay + ' viagens no dia'); }
+    if (total > o.workMin + 1) { if (level === 'ok') level = 'warn'; why.push('o dia da van passa da jornada'); }
+    return { vehicleId: l.vehicleId, date: l.date, trip: l.trip, boxes: l.boxes, pct: Math.round(pct * 1000) / 10, free: cap - l.boxes, km: Math.round(l.km), minutes: Math.round(l.minutes), dayMinutes: Math.round(total), level, why, items: l.r.map(pub) };
+  });
+  const boxes = out.reduce((t, l) => t + l.boxes, 0);
+  return { cap, depot: depot.name, loads: out, left: left.map(pub), pending, already, warnings, estimated: mx.estimated, totals: { orders: rows.size, boxes, loads: out.length, pct: out.length ? Math.round(boxes / (cap * out.length) * 1000) / 10 : 0, days: new Set(out.map(l => l.date)).size, pendingBoxes: pending.reduce((t, x) => t + x.boxes, 0) } };
+}
+/* Transforma a proposta em entregas do painel, uma por cliente em cada viagem. */
+function applyPlan(b) {
+  const loads = (Array.isArray(b.loads) ? b.loads : []).slice(0, 500), known = knownOrders(), make = [], wanted = new Set(), t = today();
+  for (const l of loads) {
+    if (!db.vehicles.some(v => v.id === l.vehicleId)) throw new HttpError(400, 'Veículo não encontrado.');
+    if (!validDay(l.date) || l.date < t) throw new HttpError(400, 'Dia inválido na proposta. Gere de novo.');
+    for (const it of Array.isArray(l.items) ? l.items : []) {
+      const c = db.clients.find(x => x.id === str(it.clientId, 40)), orders = (Array.isArray(it.orders) ? it.orders : []).map(x => str(x, 20)).filter(Boolean), boxes = Math.ceil(num(it.boxes) || 0);
+      if (!c || c.geoStatus !== 'ok' || !orders.length || boxes <= 0) throw new HttpError(400, 'A proposta está desatualizada. Gere de novo.');
+      for (const n of orders) { const k = known.get(n); if (k && !(k.state === 'painel' && b.replan === true)) throw new HttpError(409, 'O pedido ' + n + ' (' + c.name + ') já está no painel, em ' + fmtDay(k.date) + '. Gere a proposta de novo.'); wanted.add(n); }
+      make.push({ l, c, orders, boxes });
+    }
+  }
+  if (!make.length) throw new HttpError(400, 'Nenhuma carga para enviar.');
+  const touched = new Set();
+  /* Replanejando: as entregas pendentes destes pedidos saem de onde estavam. */
+  const gone = new Set(db.deliveries.filter(d => d.status === 'pendente' && (d.orders || []).some(n => wanted.has(n))).map(d => d.id));
+  for (const d of db.deliveries) { if (gone.has(d.id) && d.vehicleId) touched.add(routeKey(d.vehicleId, d.date)); if (d.rescheduledTo && gone.has(d.rescheduledTo)) d.rescheduledTo = null; }
+  db.deliveries = db.deliveries.filter(d => !gone.has(d.id));
+  const now = Date.now(), shift = new Map();
+  make.forEach(({ l, c, orders, boxes }, i) => {
+    const k = routeKey(l.vehicleId, l.date);
+    /* Se o veículo já tinha cargas planejadas no dia, estas viram as viagens seguintes. */
+    if (!shift.has(k)) shift.set(k, lastTrip(l.vehicleId, l.date));
+    const d = newDelivery({ client: c.name, address: c.address, notes: c.notes, date: l.date }, now + i);
+    Object.assign(d, { clientId: c.id, code: c.code || '', lat: c.lat, lng: c.lng, label: c.label, approx: !!c.approx, geoStatus: 'ok', geoError: '', vehicleId: l.vehicleId, order: 100000 + i, trip: shift.get(k) + Math.max(1, Math.round(num(l.trip) || 1)), boxes, orders });
+    db.deliveries.push(d); touched.add(k);
+  });
+  for (const k of touched) { const [vid, day] = k.split('@'); renumber(vid, day); scheduleRoute(vid, day); }
+  refreshVehicleStatus(); changed();
+  return { created: make.length, replaced: gone.size, first: make.map(x => x.l.date).sort()[0] };
 }
 
 /* ---------------- API do despachante ---------------- */
@@ -1452,6 +1615,8 @@ async function adminApi(req, res, url, p) {
     return json(res, 200, { running: total > 0, total });
   }
   if (p === '/api/clients/clear' && m === 'POST') { db.clients = []; changed(); return json(res, 200, { ok: true }); }
+  if (p === '/api/plan' && m === 'POST') return json(res, 200, await planWeek(await readBody(req, 3e6)));
+  if (p === '/api/plan/apply' && m === 'POST') return json(res, 200, applyPlan(await readBody(req, 3e6)));
   if (p === '/api/optimize' && m === 'POST') return json(res, 200, await optimize(dayParam((await readBody(req, 2000)).date)));
   if (p === '/api/day/delete-open' && m === 'POST') {
     /* Exclui só as entregas abertas do dia; entregues e não entregues ficam no histórico. */
@@ -1495,7 +1660,8 @@ async function driverApi(req, res, token, action, url) {
       .map(d => ({
         id: d.id, client: d.client, code: d.code, address: d.address, notes: d.notes, priority: d.priority, phone: phoneOf(d), lat: d.lat, lng: d.lng, order: d.order, etaMin: d.etaMin, legKm: d.legKm,
         status: d.status, deliveredAt: d.deliveredAt, startedAt: d.startedAt || null, failedAt: d.failedAt || null, failReason: d.failReason || '', failNote: d.failNote || '', doneNote: d.doneNote || '',
-        rescheduled: !!d.rescheduledTo, canRemove: isOpen(d) && !!(d.addedByDriver || d.takenByDriver), geoStatus: d.geoStatus, approx: d.approx
+        rescheduled: !!d.rescheduledTo, canRemove: isOpen(d) && !!(d.addedByDriver || d.takenByDriver), geoStatus: d.geoStatus, approx: d.approx,
+        trip: d.trip || 0, boxes: d.boxes || 0, orders: d.orders || []
       }));
     const dp = depotFor(v.id, day);
     return json(res, 200, { vehicle: { name: v.name, plate: v.plate, driver: v.driver, active: v.active, tracked: v.posSource === 'rastreador' && trackerGood(v.tracker) },
@@ -1568,7 +1734,7 @@ async function driverApi(req, res, token, action, url) {
       d.addedByDriver = true; db.deliveries.push(d);
     }
     const last = db.deliveries.filter(x => x.vehicleId === v.id && x.date === day).reduce((mx, x) => Math.max(mx, x.order || 0), 0);
-    Object.assign(d, { vehicleId: v.id, order: last + 1, byDriver: true, etaMin: null, legKm: null });
+    Object.assign(d, { trip: lastTrip(v.id, day), vehicleId: v.id, order: last + 1, byDriver: true, etaMin: null, legKm: null });
     if (d.geoStatus === 'pendente' && !d.clientId) runGeo(d.id);
     renumber(v.id, day); scheduleRoute(v.id, day); changed();
     return json(res, 201, { id: d.id });
@@ -1586,6 +1752,7 @@ async function driverApi(req, res, token, action, url) {
     const b = await readBody(req, 2000), d = mineStop(b.id), dir = b.dir === -1 ? -1 : 1;
     const list = openOn(d.date), i = list.indexOf(d), j = i + dir;
     if (i < 0 || j < 0 || j >= list.length) return json(res, 200, { ok: true });
+    if (tripOf(list[i]) !== tripOf(list[j])) throw new HttpError(400, 'Esta parada é de outra viagem (outra carga da van). A ordem só muda dentro da mesma viagem.');
     [list[i].order, list[j].order] = [list[j].order, list[i].order];
     for (const x of list) x.byDriver = true; // o motorista assumiu a ordem desta rota
     renumber(v.id, d.date); scheduleRoute(v.id, d.date); changed();
@@ -1598,12 +1765,16 @@ async function driverApi(req, res, token, action, url) {
     const recent = roadPos(v, day), dp = depotFor(v.id, day);
     const start = recent || dp || located[0];
     const end = dp || start;
-    const before = pathKm(start, located, end);
-    const best = buildOrder(start, located, end);
+    /* Cada viagem é ordenada separada: a carga dela já está definida. */
+    const best = []; let before = 0, after = 0;
+    for (const t of [...new Set(located.map(tripOf))].sort((a, b) => a - b)) {
+      const from = best.length ? end : start, part = located.filter(d => tripOf(d) === t), o = buildOrder(from, part, end);
+      before += pathKm(from, part, end); after += pathKm(from, o, end); best.push(...o);
+    }
     const doneCount = db.deliveries.filter(d => d.vehicleId === v.id && d.date === day && !isOpen(d)).length;
     [...best, ...rest].forEach((d, i) => { d.order = doneCount + i + 1; d.byDriver = true; });
     renumber(v.id, day); scheduleRoute(v.id, day); changed();
-    return json(res, 200, { stops: best.length, beforeKm: before, afterKm: pathKm(start, best, end), fromGps: !!recent, unlocated: rest.length });
+    return json(res, 200, { stops: best.length, beforeKm: before, afterKm: after, fromGps: !!recent, unlocated: rest.length });
   }
   throw new HttpError(404, 'Não encontrado.');
 }

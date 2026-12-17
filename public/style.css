@@ -202,3 +202,20 @@ table.tbl td:first-child{min-width:90px}
 .load{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:8px;align-items:center;padding-left:8px;border-left:4px solid var(--c)}
 .load select{min-height:34px;padding:5px 8px}
 .load .who{font-size:13px}
+
+/* planejar a semana */
+.plout{display:grid;gap:12px}
+.lblx{font:500 12px var(--f-body);color:var(--muted)}
+.plday{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;font-size:17px;margin-top:8px}
+.plsum{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline;font-size:13px;color:var(--muted)}
+.plsum b{font:600 17px var(--f-display);color:var(--ink)}
+.plrow{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:8px;padding:8px 0;border-top:1px solid var(--line);font-size:13px}
+.plissue .plrow{grid-template-columns:minmax(0,1fr) auto}
+.plrow .addr{font-size:12px}
+.plrow>b{font:600 13px var(--f-mono);white-space:nowrap}
+.plnum{font:500 12px var(--f-mono);color:var(--muted);padding-top:2px}
+.plmove{width:auto;max-width:100%;min-height:28px;padding:2px 6px;font-size:12px;margin-top:4px;color:var(--muted)}
+.plissue{border-left:4px solid var(--warn)}
+.plissue ul{margin:0;padding-left:18px;font-size:13px;display:grid;gap:5px;overflow-wrap:anywhere}
+.tripsep{padding:8px 2px 6px;font-size:13px;color:var(--muted);border-bottom:1px solid var(--line);background:var(--surface2)}
+.tripsep b{color:var(--ink)}

@@ -74,6 +74,7 @@ textarea{min-height:64px;resize:vertical}
 .reasons{display:grid;gap:6px}
 .reasons label{display:flex;align-items:center;gap:10px;font-weight:500;min-height:44px;padding:4px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface2)}
 .reasons input{width:22px;height:22px;min-height:0;flex:none}
+li.trip{background:var(--surface2);border-radius:8px;padding:8px 10px;margin-top:8px;font-size:15px}
 a.tel{color:var(--accent);font-weight:600}
 </style>
 </head>
@@ -233,6 +234,8 @@ function stopInfo(s) {
     phones.length ? h('div', {}, 'Telefone: ', ...phones.flatMap((p, i) => [i ? ' · ' : '', h('a', { class: 'tel', href: 'tel:' + p.replace(/[^\d+]/g, '') }, p)])) : null,
     s.notes ? h('div', { class: 'muted' }, 'Obs.: ' + s.notes) : null,
     h('div', { class: 'chips' },
+      s.boxes ? h('span', { class: 'chip ok' }, s.boxes + ' caixas') : null,
+      s.orders && s.orders.length ? h('span', { class: 'chip' }, 'Pedido ' + s.orders.join(', ')) : null,
       s.code ? h('span', { class: 'chip' }, 'Cód. ' + s.code) : null,
       s.priority === 'alta' && isOpen(s) ? h('span', { class: 'chip alta' }, 'Prioridade alta') : null,
       isOpen(s) && s.etaMin != null ? h('span', { class: 'chip' }, 'Chegada em cerca de ' + fmtMin(s.etaMin)) : null,
@@ -270,7 +273,14 @@ function renderRoute() {
   $('#routebox').hidden = !data.stops.length;
   $('#routetitle').textContent = 'Sequência de entregas';
   const open = data.stops.filter(isOpen), past = day < data.today;
+  let trip = 0;
   data.stops.forEach(s => {
+    /* Cargas planejadas: título de cada viagem. */
+    if (s.trip && s.trip !== trip) {
+      const list = data.stops.filter(x => x.trip === s.trip);
+      ul.append(h('li', { class: 'trip' }, h('b', {}, 'Viagem ' + s.trip), ' · ' + list.reduce((t, x) => t + x.boxes, 0) + ' caixas' + (s.trip > 1 && list.some(isOpen) ? ' · carregue no depósito antes de sair' : '')));
+    }
+    trip = s.trip;
     const done = s.status === 'entregue', fail = s.status === 'nao_entregue', pi = open.indexOf(s);
     const det = h('details', { class: 'stop' + (done ? ' done' : fail ? ' fail' : s.status === 'em_andamento' ? ' now' : ''), open: expanded.has(s.id), ontoggle: e => { if (e.target.open) expanded.add(s.id); else expanded.delete(s.id); } },
       h('summary', {},
@@ -282,6 +292,7 @@ function renderRoute() {
             done ? h('span', { class: 'chip ok' }, 'Entregue' + (s.deliveredAt ? ' ' + fmtHour(s.deliveredAt) : '')) : null,
             fail ? h('span', { class: 'chip warn' }, 'Não entregue' + (s.failReason ? ': ' + s.failReason : '')) : null,
             s.status === 'em_andamento' ? h('span', { class: 'chip ok' }, 'Em andamento') : null,
+            s.boxes ? h('span', { class: 'chip' }, s.boxes + ' cx') : null,
             isOpen(s) && s.etaMin != null ? h('span', { class: 'chip' }, 'em ' + fmtMin(s.etaMin)) : null))),
       h('div', { class: 'body' },
         ...stopInfo(s),
