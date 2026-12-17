@@ -112,6 +112,8 @@ baseCtl.onAdd = () => {
 };
 baseCtl.refresh = () => {
   const box = baseCtl.box, on = !!(S && S.satellite);
+  /* A Esri tem foto até o zoom 18 nas cidades menores: no 19, amplia a do 18. */
+  if (on && box.hidden) { satLayer.setUrl('/tiles/sat/{z}/{x}/{y}?f=' + S.satellite, true); /* trocou de fonte: não reaproveita as imagens antigas */ satLayer.options.attribution = { esri: 'Imagens © Esri, Vantor, Earthstar Geographics' }[S.satellite] || (S.satellite === 'tomtom' ? 'Imagens © TomTom' : ''); if (S.satellite === 'esri') satLayer.options.maxNativeZoom = L.Browser.retina ? 17 : 18; }
   if (on && box.hidden) { box.hidden = false; let was = ''; try { was = localStorage.getItem('satelite'); } catch (e) { /* sem armazenamento */ } if (was) return showSatellite(true, false); }
   [...box.children].forEach((b, i) => b.setAttribute('aria-pressed', String(satShown === !!i)));
 };

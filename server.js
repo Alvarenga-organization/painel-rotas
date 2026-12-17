@@ -1923,18 +1923,33 @@ setInterval(() => {
 /* As imagens passam pelo servidor para a chave não aparecer no navegador.
    Padrão: TomTom, com a mesma TOMTOM_API_KEY. SATELITE_URL troca o fornecedor (modelo com {z}, {x} e {y}). */
 const SAT_URL = process.env.SATELITE_URL || '';
+/* Esri (ArcGIS Location Platform): foto mais nítida. Onde faltar imagem ou se a chave falhar, entra a TomTom. */
+const ESRI_KEY = (process.env.ESRI_API_KEY || '').trim().replace(/^["']|["']$/g, '');
+const ESRI_URL = (process.env.ESRI_URL || 'https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer').replace(/\/$/, '');
+let esriOffUntil = 0;
 const SAT_DAILY = envNum('SATELITE_LIMITE_DIA', 10000);
-const satOn = () => !!(SAT_URL || TOMTOM_KEY);
+const satOn = () => (SAT_URL ? 'outro' : ESRI_KEY ? 'esri' : TOMTOM_KEY ? 'tomtom' : '');
 const satUse = { day: '', n: 0 };
 async function satTile(res, p) {
   const mm = p.match(/^\/tiles\/(sat|rotulos)\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})$/);
-  if (!mm || !satOn() || (mm[1] === 'rotulos' && SAT_URL)) throw new HttpError(404, 'Não encontrado.');
+  if (!mm || !satOn() || (mm[1] === 'rotulos' && !TOMTOM_KEY)) throw new HttpError(404, 'Não encontrado.');
   const [z, x, y] = mm.slice(2).map(Number);
   if (z > 19 || x >= 2 ** z || y >= 2 ** z) throw new HttpError(404, 'Não encontrado.');
   const day = today(); if (satUse.day !== day) Object.assign(satUse, { day, n: 0 });
   if (satUse.n >= SAT_DAILY) throw new HttpError(429, 'O limite de imagens de satélite de hoje acabou. Amanhã volta.');
   satUse.n++;
-  const src = SAT_URL ? SAT_URL.replace('{z}', z).replace('{x}', x).replace('{y}', y)
+  if (mm[1] === 'sat' && !SAT_URL && ESRI_KEY && Date.now() > esriOffUntil) {
+    let why = '';
+    try {
+      const e = await fetch(ESRI_URL + '/tile/' + z + '/' + y + '/' + x + '?blankTile=false&token=' + encodeURIComponent(ESRI_KEY), { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(10000) });
+      const t = String(e.headers.get('content-type') || '').split(';')[0];
+      if (e.ok && /^image\//.test(t)) { res.writeHead(200, { 'Content-Type': t, 'Cache-Control': 'private, max-age=86400' }); return res.end(Buffer.from(await e.arrayBuffer())); }
+      if (e.status !== 404) why = e.ok ? 'chave recusada' : 'http ' + e.status; // 404: só não há foto neste ponto
+    } catch (e) { why = e.message; }
+    if (why) { esriOffUntil = Date.now() + 10 * 60000; console.error('Satélite da Esri falhou (' + why + ')' + (TOMTOM_KEY ? ', usando a TomTom por 10 minutos.' : '.')); }
+    if (!TOMTOM_KEY) throw new HttpError(why ? 502 : 404, why ? 'O satélite da Esri não respondeu. Confira a variável ESRI_API_KEY.' : 'Sem imagem de satélite neste ponto.');
+  }
+  const src = SAT_URL && mm[1] === 'sat' ? SAT_URL.replace('{z}', z).replace('{x}', x).replace('{y}', y)
     : TOMTOM_URL + '/map/1/tile/' + (mm[1] === 'sat' ? 'sat/main/' : 'labels/main/') + z + '/' + x + '/' + y + (mm[1] === 'sat' ? '.jpg' : '.png') + '?key=' + encodeURIComponent(TOMTOM_KEY);
   let r;
   try { r = await fetch(src, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000) }); } catch (e) { throw new HttpError(502, 'O serviço de satélite não respondeu.'); }

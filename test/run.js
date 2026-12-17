@@ -75,6 +75,12 @@ const fake = http.createServer((req, res) => {
     if (fake.a3status) { res.statusCode = fake.a3status; return res.end('{}'); }
     return res.end(JSON.stringify(fake.a3 || []));
   }
+  if (/^\/esri\/tile\//.test(u.pathname)) {
+    fake.esriLog = (fake.esriLog || []).concat(req.url);
+    if (fake.esriBad) return res.end('{"error":{"code":498}}');
+    if (/\/tile\/18\//.test(u.pathname)) { res.statusCode = 404; return res.end('{}'); }
+    res.setHeader('Content-Type', 'image/jpeg'); return res.end('ESRI');
+  }
   if (/^\/tomtom\/map\//.test(u.pathname)) {
     fake.satLog = (fake.satLog || []).concat(req.url);
     if (fake.satDenied) { res.statusCode = 403; return res.end('{}'); }
@@ -533,7 +539,7 @@ const fetch = async (url, opt = {}) => {
       let sat = await fetch(tb + '/tiles/sat/15/11700/18500'); assert.strictEqual(sat.status, 200); assert.strictEqual(sat.headers.get('content-type'), 'image/jpeg'); assert.strictEqual(await sat.text(), 'IMAGEM');
       assert.strictEqual((await fetch(tb + '/tiles/rotulos/15/11700/18500')).status, 200); assert.match(fake.satLog[0], /\/map\/1\/tile\/sat\/main\/15\/11700\/18500\.jpg\?key=/); assert.match(fake.satLog[1], /labels\/main/);
       for (const p of ['sat/25/1/1', 'sat/2/9/1', 'x/1/1/1', 'sat/1/1/..%2f..']) assert.strictEqual((await fetch(tb + '/tiles/' + p)).status, 404, p);
-      assert.strictEqual((await rawFetch(tb + '/tiles/sat/1/1/1', { redirect: 'manual' })).status, 302); assert.strictEqual((await tcall('GET', '/api/state')).body.satellite, true);
+      assert.strictEqual((await rawFetch(tb + '/tiles/sat/1/1/1', { redirect: 'manual' })).status, 302); assert.strictEqual((await tcall('GET', '/api/state')).body.satellite, 'tomtom');
       fake.satDenied = true; sat = await fetch(tb + '/tiles/sat/1/1/1'); fake.satDenied = false; assert.strictEqual(sat.status, 502); assert.match((await sat.json()).error, /Map Display API/); ok('satélite passa pelo servidor sem mostrar a chave e avisa se ela não libera imagens');
       const tdv = (a, b) => fetch(tb + '/api/driver/' + ttok + '/' + a, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(x => x.status);
       await tcall('PATCH', '/api/deliveries/' + dl.T2, { vehicleId: va.id });
@@ -780,6 +786,20 @@ const fetch = async (url, opt = {}) => {
       const saved2 = JSON.parse(raw); for (const x of Object.values(saved2.sessions)) { assert.ok(Math.abs(x.exp - Date.now() - 7 * 864e5) < 60000); x.exp = Date.now() - 1000; } fs.writeFileSync(uf, JSON.stringify(saved2));
       usrv = run({ REDEFINIR_SENHA: 'chefe:senha-recuperada' }); await up(); assert.strictEqual(await me(c1), 401); ok('depois de 7 dias pede login de novo');
       assert.strictEqual((await loginAt(ub, 'Chefe', 'senha-recuperada')).status, 200); await stop(usrv); ok('senha esquecida é redefinida pela variável REDEFINIR_SENHA');
+    }
+
+    // satélite da Esri, com a TomTom de reserva
+    {
+      const edir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotase-')), eport = port + 900, eb = 'http://localhost:' + eport;
+      const esrv = spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: eport, DATA_DIR: edir, ESRI_API_KEY: 'CHAVE-ESRI', ESRI_URL: 'http://localhost:' + fport + '/esri', TOMTOM_API_KEY: 'TT', TOMTOM_URL: 'http://localhost:' + fport + '/tomtom' }, stdio: ['ignore', 'ignore', 'ignore'] });
+      try {
+        for (let i = 0; i < 50; i++) { try { await rawFetch(eb + '/healthz'); break; } catch (e) { await wait(100); } }
+        const g = async p => (await fetch(eb + p)).text();
+        const st = await g('/api/state'); assert.ok(st.includes('"satellite":"esri"') && !st.includes('CHAVE-ESRI'));
+        assert.strictEqual(await g('/tiles/sat/15/11700/18500'), 'ESRI'); assert.match(fake.esriLog[0], /\/tile\/15\/18500\/11700\?blankTile=false&token=CHAVE-ESRI/);
+        assert.strictEqual(await g('/tiles/sat/18/1/1'), 'IMAGEM'); assert.strictEqual(await g('/tiles/sat/15/1/1'), 'ESRI'); assert.strictEqual(await g('/tiles/rotulos/15/1/1'), 'IMAGEM');
+        fake.esriBad = true; assert.strictEqual(await g('/tiles/sat/14/1/1'), 'IMAGEM'); const n = fake.esriLog.length; assert.strictEqual(await g('/tiles/sat/14/1/2'), 'IMAGEM'); assert.strictEqual(fake.esriLog.length, n); ok('satélite da Esri; sem foto no ponto ou com a chave recusada, usa a TomTom');
+      } finally { esrv.kill(); }
     }
 
     // persistência
