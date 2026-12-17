@@ -70,11 +70,22 @@ Restaurar também salva o estado atual como backup, então dá para desfazer. De
 | `TOMTOM_API_KEY` | Opcional e grátis (sem cartão). Chave do TomTom para localizar clientes com mais precisão que o OpenStreetMap. Veja "Mais precisão nos endereços" | `AbCdEf...` |
 | `ORS_API_KEY` | Opcional e grátis (sem cartão). Chave do OpenRouteService para dividir e ordenar as entregas pelas ruas de verdade | `eyJvcmci...` |
 | `TOMTOM_DAILY_LIMIT` / `ORS_DAILY_LIMIT` | Máximo de consultas por dia a cada serviço (padrão 2000 e 400). Passou disso, o sistema volta para o OpenStreetMap e para o cálculo local, sem cobrança | `2000` |
+| `A3_TOKEN` | Opcional. Token da API da A3 Rastreadores, para ver os veículos pelo rastreador. Nunca coloque o token no código. Veja "Rastreador A3" | (token enviado pela A3) |
+| `A3_URL` / `A3_EVERY_MS` | Opcional. Endereço da API da A3 e intervalo entre consultas (padrão 30000 = 30 s) | `30000` |
 | `GOOGLE_MAPS_KEY` | Opcional. Chave da Geocoding API do Google para localizar clientes com mais precisão | `AIza...` |
 | `COUNTRY_CODES` | Limita a busca ao país (padrão `br`) | `br` |
 | `TIMEZONE` | Fuso usado para saber qual é o dia de hoje (padrão `America/Sao_Paulo`) | `America/Manaus` |
 
 Com banco, as alterações são gravadas no máximo a cada 4 segundos (`SAVE_EVERY_MS`). Sem banco e sem disco persistente, os dados são apagados a cada atualização do aplicativo.
+
+## Rastreador A3 (posição dos veículos sem depender do celular)
+Cadastre o token na variável `A3_TOKEN` e reinicie o app. A cada 30 segundos o servidor consulta a A3 e liga cada posição ao veículo de **mesma placa** (com ou sem traço). Placas que não estão na Frota são ignoradas.
+
+- **Mapa e aba Frota:** mostram onde está cada veículo, a velocidade, se está estacionado e de quando é a posição. Um aviso aparece se a A3 não responder, recusar o token ou não tiver a placa.
+- **Rastreador ou celular:** com o rastreador funcionando, é ele que vale. Se ficar mais de 15 minutos sem sinal com o veículo andando (ou a A3 fora do ar por esse tempo), vale a posição mais recente, inclusive a do celular.
+- **Ponto de partida da rota:** a rota sai do depósito até o veículo deixar o depósito no dia ou ter alguma entrega iniciada ou registrada. Assim, um carro parado em casa de manhã não muda a rota.
+- **"Entreguei":** para aprender a posição do cliente, usa o celular, se estiver compartilhando; senão, o rastreador, só com o veículo parado e posição de até 3 minutos.
+- O token fica só no servidor e nunca vai para o navegador. A API da A3 usa `http://`, sem criptografia entre o servidor e a A3; se eles oferecerem `https://`, troque em `A3_URL`.
 
 ## Vários depósitos
 Na aba **Frota**, cadastre quantos depósitos precisar (nome e endereço, ou "Marcar no mapa"). O primeiro da lista é o **principal**; use "Tornar principal" para trocar.

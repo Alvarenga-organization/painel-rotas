@@ -48,7 +48,16 @@ function statusChip(d) {
 }
 const COLORS = ['#1456d6', '#d9570b', '#128a4f', '#8a3fd1', '#0b8aa6', '#c2185b', '#7a6a00', '#455a64'];
 const colorOf = id => { const i = S.vehicles.findIndex(v => v.id === id); return i < 0 ? '#7b8a96' : COLORS[i % COLORS.length]; };
-const STALE_MS = 120000;
+const STALE_MS = 120000, TRK_STALE_MS = 600000;
+/* Situação do sinal do veículo: { txt, cls, stale }. Estacionado, o rastreador quase não envia posição: isso não é falta de sinal. */
+function signalOf(v) {
+  if (!v.updatedAt) return { txt: 'Ainda sem sinal de GPS', cls: '', stale: true };
+  const age = Date.now() - v.updatedAt, t = v.posSource === 'rastreador' ? v.tracker : null;
+  if (!t) { const stale = age > STALE_MS; return { txt: 'Celular: ' + (stale ? 'sem sinal ' : 'sinal ') + ago(v.updatedAt), cls: stale ? 'warn' : 'ok', stale }; }
+  const off = t.speed === 0 && t.ignition !== true;
+  if (Date.now() - t.seen > 15 * 60000 || age > (off ? 24 * 3600000 : TRK_STALE_MS)) return { txt: 'Rastreador sem sinal ' + ago(v.updatedAt), cls: 'warn', stale: true };
+  return { txt: (t.speed > 0 ? 'Andando a ' + t.speed + ' km/h' : t.ignition ? 'Parado, ignição ligada' : 'Estacionado') + ' · posição de ' + (age < 60000 ? 'agora' : ago(v.updatedAt)), cls: t.speed > 0 ? 'ok' : '', stale: false };
+}
 
 /* ---------------- depósitos ---------------- */
 /* O primeiro é o principal. A carga de um veículo num dia sai do depósito escolhido para o dia, senão do padrão do veículo. */
@@ -70,6 +79,7 @@ function fitAll() {
   const pts = [];
   S.depots.forEach(dp => pts.push([dp.lat, dp.lng]));
   dayDels().forEach(d => { if (d.geoStatus === 'ok') pts.push([d.lat, d.lng]); });
+  S.vehicles.forEach(v => { if (v.lat != null && v.posSource === 'rastreador' && !signalOf(v).stale) pts.push([v.lat, v.lng]); });
   if (pts.length) { map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 15 }); fitted = true; }
 }
 function drawRoutes() {
@@ -121,12 +131,13 @@ function updateVehicleMarkers() {
   for (const v of S.vehicles) {
     if (v.lat == null || v.lng == null) continue;
     present.add(v.id);
-    const stale = !v.updatedAt || Date.now() - v.updatedAt > STALE_MS;
-    const icon = L.divIcon({ className: '', html: '<div class="vmark' + (stale ? ' stale' : '') + '" style="--c:' + esc(colorOf(v.id)) + '">' + esc(v.name) + '</div>', iconSize: [0, 0] });
+    const sig = signalOf(v), stale = sig.stale, speed = !stale && v.posSource === 'rastreador' && v.tracker.speed > 0 ? ' · ' + v.tracker.speed + ' km/h' : '';
+    const icon = L.divIcon({ className: '', html: '<div class="vmark' + (stale ? ' stale' : '') + '" style="--c:' + esc(colorOf(v.id)) + '">' + esc(v.name + speed) + '</div>', iconSize: [0, 0] });
     let m = vehMarkers.get(v.id);
     if (!m) { m = L.marker([v.lat, v.lng], { icon, zIndexOffset: 1000 }).addTo(gVeh); vehMarkers.set(v.id, m); }
     else { m.setLatLng([v.lat, v.lng]); m.setIcon(icon); }
-    m.bindTooltip(v.name + (v.driver ? ' · ' + v.driver : '') + (v.plate ? ' · ' + v.plate : ''));
+    const tip = h('div', {}, h('b', {}, v.name + (v.driver ? ' · ' + v.driver : '') + (v.plate ? ' · ' + v.plate : '')), h('div', {}, sig.txt), v.posSource === 'rastreador' && v.tracker.address ? h('div', {}, v.tracker.address) : null);
+    if (m.getTooltip()) m.setTooltipContent(tip); else m.bindTooltip(tip);
   }
   for (const [id, m] of vehMarkers) if (!present.has(id)) { gVeh.removeLayer(m); vehMarkers.delete(id); }
 }
@@ -335,25 +346,30 @@ $('#btn-opt').addEventListener('click', async () => {
 
 /* ---------------- frota e depósito ---------------- */
 let editingVehicle = null, settingsInit = false;
-function ago(t) { if (!t) return null; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'agora' : 'há ' + m + ' min'; }
+function ago(t) { if (!t) return null; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'agora' : m < 120 ? 'há ' + m + ' min' : m < 2880 ? 'há ' + Math.round(m / 60) + ' h' : 'há ' + Math.round(m / 1440) + ' dias'; }
 function renderFleet() {
   const box = $('#vlist'); box.replaceChildren();
+  const k = S.tracker;
+  if (k && k.on) box.append(h('p', { class: 'hint' + (k.error ? ' warn' : '') }, 'Rastreador A3: ' + (k.error ? k.error + (k.at ? ' Última leitura às ' + fmtHour(k.at) + '.' : '') + ' Nova tentativa automática.' : k.ok ? 'conectado · última leitura às ' + fmtHour(k.at) + ' · ' + S.vehicles.filter(v => v.tracker).length + ' de ' + S.vehicles.length + ' veículos encontrados pela placa' : 'conectando…')));
   if (!S.vehicles.length) box.append(h('div', { class: 'empty' }, 'Nenhum veículo cadastrado. Use o formulário abaixo.'));
   for (const v of S.vehicles) {
     const all = dayDels().filter(d => d.vehicleId === v.id), pend = all.filter(isOpen).length, r = routes[v.id];
-    const stale = !v.updatedAt || Date.now() - v.updatedAt > STALE_MS;
+    const sig = signalOf(v);
     const link = location.origin + '/m/' + v.token;
     const input = h('input', { readonly: true, value: link, 'aria-label': 'Link do motorista de ' + v.name, onfocus: e => e.target.select() });
     box.append(h('div', { class: 'vcard' + (v.active ? '' : ' off'), style: '--c:' + colorOf(v.id) },
       h('div', { class: 'vhead' }, h('h2', {}, v.name), v.plate ? h('span', { class: 'plate' }, v.plate) : null, h('span', { class: 'hint' }, v.driver || 'Sem motorista')),
       h('div', { class: 'chips', style: 'margin:0' },
         h('span', { class: 'chip' + (v.status === 'em_rota' ? ' next' : '') }, v.active ? (v.status === 'em_rota' ? 'Em rota' : 'Disponível') : 'Fora de serviço'),
-        v.updatedAt ? h('span', { class: 'chip' + (stale ? ' warn' : ' ok') }, (stale ? 'Sem sinal ' : 'Sinal ') + ago(v.updatedAt)) : h('span', { class: 'chip' }, 'Ainda sem sinal de GPS')),
+        h('span', { class: 'chip ' + sig.cls }, sig.txt),
+        k && k.ok && !v.tracker ? h('span', { class: 'chip warn' }, v.plate ? 'Placa não encontrada no rastreador' : 'Sem placa: não dá para ligar ao rastreador') : null),
+      v.posSource === 'rastreador' && v.tracker.address ? h('p', { class: 'hint' }, 'Posição: ' + v.tracker.address) : null,
       manyDepots() ? h('p', { class: 'hint' }, 'Depósito padrão: ' + (defaultDepot(v) ? defaultDepot(v).name : '–') + (depotOfLoad(v.id, opDay) !== defaultDepot(v) && depotOfLoad(v.id, opDay) ? ' · em ' + dayLabel(opDay) + ' sai de ' + depotOfLoad(v.id, opDay).name : '')) : null,
       h('p', { class: 'hint' }, (all.length ? all.filter(d => d.status === 'entregue').length + '/' + all.length + ' entregues em ' + dayLabel(opDay) + (r && pend ? ' · ' + fmtKm(r.distanceM / 1000) + ' · ' + fmtMin(r.durationS / 60) : '') : 'Sem entregas em ' + dayLabel(opDay))),
       h('div', { class: 'field' }, h('label', {}, 'Link do motorista (abra no celular dele)'),
         h('div', { class: 'linkbox' }, input, h('button', { class: 'btn small', type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(link); toast('Link copiado.'); } catch (e) { input.select(); toast('Selecionei o link. Use copiar do celular.'); } } }, 'Copiar'))),
-      h('div', { class: 'inline' },
+      h('div', { class: 'inline wrap' },
+        v.lat != null ? h('button', { class: 'btn small', type: 'button', onclick: () => { map.flyTo([v.lat, v.lng], 16, { duration: 0.6 }); $('#map').scrollIntoView({ block: 'nearest' }); } }, 'Ver no mapa') : null,
         h('button', { class: 'btn small', type: 'button', onclick: () => startEditVehicle(v) }, 'Editar'),
         h('button', { class: 'btn small', type: 'button', onclick: () => api('PATCH', '/api/vehicles/' + v.id, { active: !v.active }).catch(e => toast(e.message)) }, v.active ? 'Tirar de serviço' : 'Colocar em serviço'),
         h('button', { class: 'btn small', type: 'button', onclick: () => { if (confirm('Remover o veículo ' + v.name + '? As entregas pendentes dele ficam sem rota.')) api('DELETE', '/api/vehicles/' + v.id).catch(e => toast(e.message)); } }, 'Remover'))));
@@ -941,6 +957,14 @@ es.addEventListener('state', e => {
   if (!opDay || (prevToday && prevToday !== S.today && opDay === prevToday)) { const first = !opDay; setOpDay(S.today); if (first) { resetDeliveryForm(); loadRoutes(); } }
   const w = $('#storewarn'); w.textContent = S.storageWarning || ''; w.hidden = !S.storageWarning;
   render();
+});
+/* Posições novas do rastreador (a cada 30 s), sem redesenhar o resto do painel. */
+es.addEventListener('vehicles', e => {
+  if (!gotState) return;
+  const d = JSON.parse(e.data), by = new Map(d.vehicles.map(v => [v.id, v]));
+  S.tracker = d.tracker;
+  for (const v of S.vehicles) if (by.has(v.id)) Object.assign(v, by.get(v.id));
+  updateVehicleMarkers(); renderFleet();
 });
 es.addEventListener('routes', e => { let d = {}; try { d = JSON.parse(e.data); } catch (x) { /* sem dados */ } if (!d.date || d.date === opDay) loadRoutes(); });
 es.onopen = () => setConn('live', 'Ao vivo');

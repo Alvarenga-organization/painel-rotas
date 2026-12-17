@@ -10,6 +10,7 @@ const path = require('path');
 const crypto = require('crypto');
 const Clean = require('./public/clean.js');
 const { createStore } = require('./storage.js');
+const A3 = require('./rastreador.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -38,6 +39,12 @@ const TOMTOM_GAP_MS = envNum('TOMTOM_GAP_MS', 250);        // no máximo 4 consu
 const ORS_KEY = process.env.ORS_API_KEY || '';
 const ORS_URL = (process.env.ORS_URL || 'https://api.openrouteservice.org').replace(/\/$/, '');
 const ORS_DAILY = envNum('ORS_DAILY_LIMIT', 400);          // otimizações por dia (a cota gratuita é maior)
+/* Rastreador A3 (opcional): posição dos veículos pela placa, sem depender do celular do motorista. */
+const A3_TOKEN = A3.cleanToken(process.env.A3_TOKEN);
+const A3_URL = process.env.A3_URL || 'http://listener.a3rastreadores.com.br:5006/docesPalmital';
+const A3_EVERY_MS = envNum('A3_EVERY_MS', 30000);
+const TRK_MOVING_MS = 15 * 60000;       // andando: sem posição nova há mais que isso, o rastreador está sem sinal
+const TRK_PARKED_MS = 24 * 3600000;     // estacionado: a última posição continua valendo
 /* Posição do cliente aprendida no "Entreguei" do motorista */
 const FIX_MAX_AGE_MS = 3 * 60000;  // GPS enviado há no máximo 3 minutos
 const FIX_MAX_ACC_M = 60;          // precisão do GPS do celular de até 60 m
@@ -117,6 +124,7 @@ function publicState() {
     geoPending: db.deliveries.filter(d => d.geoStatus === 'pendente' && !d.clientId).length + db.clients.filter(c => c.geoStatus === 'pendente').length,
     clientCount: db.clients.length, clientFailed: db.clients.filter(c => c.geoStatus === 'falhou').length,
     tomtom: !!TOMTOM_KEY, reloc, relocLeft: TOMTOM_KEY ? db.clients.filter(relocEligible).length : 0,
+    tracker: trk,
     storageWarning: store.temporary ? 'Os dados estão num arquivo temporário e serão APAGADOS quando o servidor reiniciar. Configure a variável DATABASE_URL (veja o README).' : saveProblem
   };
 }
@@ -699,9 +707,9 @@ function buildOrder(start, stops, depot) {
   }
   return order;
 }
-function plan(depot, vehs, stops) {
+function plan(depot, vehs, stops, day) {
   const k = vehs.length, n = stops.length;
-  const starts = vehs.map(v => (v.status === 'em_rota' && validLat(num(v.lat)) && validLng(num(v.lng)) ? { lat: v.lat, lng: v.lng } : depot));
+  const starts = vehs.map(v => (v.status === 'em_rota' && roadPos(v, day)) || depot);
   const cosLat = Math.cos(depot.lat * Math.PI / 180);
   const ang = s => Math.atan2(s.lat - depot.lat, (s.lng - depot.lng) * cosLat);
   const sorted = stops.slice().sort((a, b) => ang(a) - ang(b));
@@ -731,9 +739,9 @@ function baselineKm(deps, stops) {
 }
 /* Vários depósitos no mesmo dia: cada parada vai para o depósito mais perto, respeitando a parte de cada um
    (proporcional ao número de veículos que saem dele). Depois cada depósito é roteirizado como antes. */
-function planMulti(deps, vehs, stops) {
+function planMulti(deps, vehs, stops, day) {
   const ids = [...new Set(deps.map(d => d.id))];
-  if (ids.length === 1) return plan(deps[0], vehs, stops);
+  if (ids.length === 1) return plan(deps[0], vehs, stops, day);
   const n = stops.length, k = vehs.length;
   const groups = ids.map(id => { const idx = deps.map((d, i) => (d.id === id ? i : -1)).filter(i => i >= 0); return { depot: deps[idx[0]], idx, cap: Math.ceil(n * idx.length / k), stops: [] }; });
   /* Primeiro as paradas em que a escolha do depósito faz mais diferença. */
@@ -744,7 +752,7 @@ function planMulti(deps, vehs, stops) {
   for (const r of ranked) { const g = groups[r.ds.find(x => groups[x.gi].stops.length < groups[x.gi].cap).gi]; g.stops.push(r.s); }
   const out = { cost: 0, km: 0, orders: vehs.map(() => []), starts: new Array(k) };
   for (const g of groups) {
-    const r = plan(g.depot, g.idx.map(i => vehs[i]), g.stops);
+    const r = plan(g.depot, g.idx.map(i => vehs[i]), g.stops, day);
     g.idx.forEach((vi, j) => { out.orders[vi] = r.orders[j]; out.starts[vi] = r.starts[j]; });
     out.cost += r.cost; out.km += r.km;
   }
@@ -792,7 +800,7 @@ async function optimize(day) {
   try {
     /* Cada veículo sai do depósito escolhido para a carga do dia (ou do padrão dele) e volta para lá. */
     const deps = vs.map(v => depotFor(v.id, day)), base = baselineKm(deps, ps);
-    let best = planMulti(deps, vs, ps), engine = 'local', engineError = '';
+    let best = planMulti(deps, vs, ps, day), engine = 'local', engineError = '';
     if (ORS_KEY) {
       try { best = await orsPlan(deps, vs, ps, best.starts); engine = 'ors'; }
       catch (e) { engineError = e.message; console.error('Otimização pelo OpenRouteService falhou, usando o cálculo local: ' + e.message); }
@@ -877,9 +885,8 @@ async function routeVehicle(vid, day) {
     const order = db.deliveries.filter(d => d.vehicleId === vid && d.date === day && isOpen(d) && d.geoStatus === 'ok').sort((a, b) => a.order - b.order);
     if (!order.length) { delete db.routes[k]; changed(); broadcast('routes', { at: Date.now(), date: day }); return; }
     /* O GPS só vale como ponto de partida na rota de hoje. */
-    const recent = day === today() && v.updatedAt && Date.now() - v.updatedAt < 30 * 60000 && validLat(num(v.lat)) && validLng(num(v.lng));
     const dp = depotFor(vid, day);
-    const start = recent ? { lat: v.lat, lng: v.lng } : (dp || order[0]);
+    const start = roadPos(v, day) || dp || order[0];
     const end = dp || order[order.length - 1];
     const pts = [start, ...order, end];
     try {
@@ -894,6 +901,76 @@ async function routeVehicle(vid, day) {
     }
     changed(); broadcast('routes', { at: Date.now(), date: day });
   } finally { routeBusy.delete(k); }
+}
+
+/* ---------------- posição dos veículos: rastreador A3 e celular ---------------- */
+/* Cada veículo guarda a última posição de cada fonte (v.tracker e v.phone); v.lat/lng/updatedAt é a que vale.
+   O rastreador manda enquanto estiver com sinal; o celular é a reserva. */
+const trk = { on: !!A3_TOKEN, ok: false, error: '', at: 0 };
+const parked = t => t.speed === 0 && t.ignition !== true;
+const trackerGood = t => !!t && Date.now() - t.seen < TRK_MOVING_MS && Date.now() - t.at < (parked(t) ? TRK_PARKED_MS : TRK_MOVING_MS);
+function pickPosition(v) {
+  const t = v.tracker, p = v.phone;
+  const useTracker = t && (trackerGood(t) || !p || t.at >= p.at), src = useTracker ? t : p;
+  if (!src) { Object.assign(v, { lat: null, lng: null, acc: null, updatedAt: null, posSource: '' }); return; }
+  Object.assign(v, { lat: src.lat, lng: src.lng, acc: src.acc == null ? null : src.acc, updatedAt: src.at, posSource: useTracker ? 'rastreador' : 'celular' });
+}
+/* Posição de onde a rota de hoje continua, ou null para sair do depósito.
+   O rastreador informa a posição 24 h por dia (inclusive com o carro parado em casa antes de carregar), então ele só
+   vale depois que o veículo saiu do depósito hoje ou que já há entrega iniciada ou registrada no dia. */
+function roadPos(v, day) {
+  if (day !== today() || !v.updatedAt || !validLat(num(v.lat)) || !validLng(num(v.lng))) return null;
+  if (v.posSource === 'rastreador') {
+    if (!trackerGood(v.tracker)) return null;
+    if (v.outDay !== day && !db.deliveries.some(d => d.vehicleId === v.id && d.date === day && (d.status === 'em_andamento' || d.status === 'entregue' || (d.status === 'nao_entregue' && d.failReason !== RESCHEDULED)))) return null;
+  } else if (Date.now() - v.updatedAt > 30 * 60000) return null;
+  return { lat: v.lat, lng: v.lng };
+}
+/* Onde o motorista está ao tocar "Entreguei": o celular, se recente e preciso; senão o rastreador, com o veículo parado. */
+function deliveryFix(v) {
+  const now = Date.now(), p = v.phone, t = v.tracker;
+  if (p && now - p.at <= FIX_MAX_AGE_MS && (p.acc == null || p.acc <= FIX_MAX_ACC_M)) return { lat: p.lat, lng: p.lng };
+  if (t && now - t.at <= FIX_MAX_AGE_MS && t.speed === 0) return { lat: t.lat, lng: t.lng };
+  return null;
+}
+let lastTrackers = null;
+/* Liga cada registro ao veículo de mesma placa. */
+function applyTrackers() {
+  if (!lastTrackers) return;
+  const t0 = today(); let persistNeeded = false;
+  for (const v of db.vehicles) {
+    const rec = lastTrackers.recs.get(A3.plateKey(v.plate));
+    if (rec) {
+      v.tracker = { ...rec, seen: lastTrackers.at };
+      /* Saída do depósito: visto no depósito hoje e depois fora dele. Voltou, zera. */
+      if (dayOf(rec.at) === t0) {
+        const before = v.outDay + '|' + v.depotDay;
+        if (nearDepot(rec)) { v.depotDay = t0; v.outDay = ''; } else if (v.depotDay === t0) v.outDay = t0;
+        if (before !== v.outDay + '|' + v.depotDay) persistNeeded = true;
+      }
+    } else delete v.tracker;
+    if (v.tracker || v.posSource === 'rastreador') pickPosition(v);
+  }
+  if (persistNeeded) persist();
+}
+let trkFails = 0;
+async function pollTrackers() {
+  try {
+    const recs = await A3.fetchPositions(A3_URL, A3_TOKEN);
+    lastTrackers = { recs, at: Date.now() };
+    trkFails = 0;
+    Object.assign(trk, { ok: true, error: '', at: lastTrackers.at });
+    applyTrackers();
+  } catch (e) {
+    trkFails++;
+    const msg = e.status === 401 || e.status === 403 ? 'Token recusado pela A3. Confira a variável A3_TOKEN.' : 'A API da A3 não respondeu (' + e.message + ').';
+    if (msg !== trk.error) console.error('Rastreador: ' + msg);
+    Object.assign(trk, { ok: false, error: msg });
+    for (const v of db.vehicles) if (v.tracker) pickPosition(v);
+  }
+  /* Só as posições, em vez do estado inteiro; e sem gravar no banco a cada consulta. */
+  broadcast('vehicles', { tracker: trk, vehicles: db.vehicles.map(v => ({ id: v.id, lat: v.lat, lng: v.lng, acc: v.acc, updatedAt: v.updatedAt, posSource: v.posSource || '', tracker: v.tracker || null })) });
+  setTimeout(pollTrackers, Math.min(A3_EVERY_MS * 2 ** Math.min(trkFails, 4), Math.max(A3_EVERY_MS, 300000))).unref();
 }
 
 /* ---------------- fechamento do dia: enviar o que não foi entregue para o dia seguinte ---------------- */
@@ -981,10 +1058,9 @@ function setStatus(d, st, reason, note) {
 function learnFromDelivery(d, v) {
   const c = d.clientId ? db.clients.find(x => x.id === d.clientId) : null;
   if (!c || c.geoSource === 'manual') return;
-  const lat = num(v.lat), lng = num(v.lng);
-  if (!validLat(lat) || !validLng(lng) || !v.updatedAt || Date.now() - v.updatedAt > FIX_MAX_AGE_MS) return;
-  if (v.acc != null && v.acc > FIX_MAX_ACC_M) return;
-  const fix = { lat, lng };
+  const fix = deliveryFix(v);
+  if (!fix) return;
+  const { lat, lng } = fix;
   if (nearDepot(fix)) return;
   if (c.geoStatus === 'ok' && validLat(num(c.lat)) && validLng(num(c.lng)) && hav(fix, c) > FIX_MAX_JUMP_KM) return;
   c.fixes = (c.fixes || []).filter(f => f.day !== d.date).concat({ lat, lng, day: d.date, at: Date.now() }).slice(-5);
@@ -1061,7 +1137,7 @@ function vehicleView(body, v) {
   const name = str(body.name, 40), plate = str(body.plate, 12).toUpperCase(), driver = str(body.driver, 60);
   const depotId = str(body.depotId, 40);
   if (depotId && !depotById(depotId)) throw new HttpError(400, 'Depósito não encontrado.');
-  if (v) { if (name) v.name = name; if (body.plate !== undefined) v.plate = plate; if (body.driver !== undefined) v.driver = driver; if (typeof body.active === 'boolean') v.active = body.active; if (body.depotId !== undefined) v.depotId = depotId; return v; }
+  if (v) { if (name) v.name = name; if (body.plate !== undefined) { if (A3.plateKey(v.plate) !== A3.plateKey(plate)) { delete v.tracker; v.outDay = ''; } v.plate = plate; } if (body.driver !== undefined) v.driver = driver; if (typeof body.active === 'boolean') v.active = body.active; if (body.depotId !== undefined) v.depotId = depotId; return v; }
   if (!name) throw new HttpError(400, 'Informe o nome do veículo.');
   return { id: uid(), name, plate, driver, depotId, token: crypto.randomBytes(12).toString('hex'), active: true, lat: null, lng: null, status: 'livre', updatedAt: null };
 }
@@ -1207,7 +1283,7 @@ async function adminApi(req, res, url, p) {
   }
   if (p === '/api/vehicles' && m === 'POST') {
     const v = vehicleView(await readBody(req));
-    db.vehicles.push(v); changed(); return json(res, 201, v);
+    db.vehicles.push(v); applyTrackers(); changed(); return json(res, 201, v);
   }
   if ((mm = p.match(/^\/api\/vehicles\/([a-f0-9]+)$/))) {
     const v = db.vehicles.find(x => x.id === mm[1]);
@@ -1216,7 +1292,7 @@ async function adminApi(req, res, url, p) {
       const before = v.depotId || '';
       vehicleView(await readBody(req), v);
       if ((v.depotId || '') !== before) rerouteOpen((vid, day) => vid === v.id && !db.loadDepots[routeKey(vid, day)]);
-      changed(); return json(res, 200, v);
+      applyTrackers(); changed(); return json(res, 200, v);
     }
     if (m === 'DELETE') {
       db.vehicles = db.vehicles.filter(x => x.id !== v.id);
@@ -1420,7 +1496,7 @@ async function driverApi(req, res, token, action, url) {
         rescheduled: !!d.rescheduledTo, canRemove: isOpen(d) && !!(d.addedByDriver || d.takenByDriver), geoStatus: d.geoStatus, approx: d.approx
       }));
     const dp = depotFor(v.id, day);
-    return json(res, 200, { vehicle: { name: v.name, plate: v.plate, driver: v.driver, active: v.active },
+    return json(res, 200, { vehicle: { name: v.name, plate: v.plate, driver: v.driver, active: v.active, tracked: v.posSource === 'rastreador' && trackerGood(v.tracker) },
       depot: dp ? { id: dp.id, name: dp.name, address: dp.address, lat: dp.lat, lng: dp.lng } : null, depotChosen: !!db.loadDepots[routeKey(v.id, day)],
       depots: db.depots.map(x => ({ id: x.id, name: x.name, address: x.address })), date: day, today: today(), reasons: FAIL_REASONS, stops: mine, hasClients: db.clients.length > 0 });
   }
@@ -1428,7 +1504,8 @@ async function driverApi(req, res, token, action, url) {
     const b = await readBody(req, 2000), lat = num(b.lat), lng = num(b.lng);
     if (!(validLat(lat) && validLng(lng))) throw new HttpError(400, 'Posição inválida.');
     const acc = num(b.acc);
-    v.lat = lat; v.lng = lng; v.acc = acc !== null && acc >= 0 ? Math.round(acc) : null; v.updatedAt = Date.now();
+    v.phone = { lat, lng, acc: acc !== null && acc >= 0 ? Math.round(acc) : null, at: Date.now() };
+    pickPosition(v);
     v.status = openOn(today()).length ? 'em_rota' : 'livre';
     changed(); return json(res, 200, { ok: true });
   }
@@ -1516,9 +1593,8 @@ async function driverApi(req, res, token, action, url) {
     const day = planDay((await readBody(req, 2000)).date);
     const list = openOn(day), located = list.filter(d => d.geoStatus === 'ok'), rest = list.filter(d => d.geoStatus !== 'ok');
     if (located.length < 2) throw new HttpError(400, 'Você precisa de ao menos 2 paradas pendentes com endereço localizado para otimizar.');
-    const recent = day === today() && v.updatedAt && Date.now() - v.updatedAt < 30 * 60000 && validLat(num(v.lat)) && validLng(num(v.lng));
-    const dp = depotFor(v.id, day);
-    const start = recent ? { lat: v.lat, lng: v.lng } : (dp || located[0]);
+    const recent = roadPos(v, day), dp = depotFor(v.id, day);
+    const start = recent || dp || located[0];
     const end = dp || start;
     const before = pathKm(start, located, end);
     const best = buildOrder(start, located, end);
@@ -1544,6 +1620,8 @@ function migrate() {
   if (!db.depots.length && db.depot && validLat(num(db.depot.lat)) && validLng(num(db.depot.lng))) db.depots.push({ id: uid(), name: 'Depósito principal', address: db.depot.address || '', lat: db.depot.lat, lng: db.depot.lng, label: db.depot.label || db.depot.address || '' });
   delete db.depot;
   if (!db.loadDepots || typeof db.loadDepots !== 'object') db.loadDepots = {};
+  /* Antes do rastreador, a posição do veículo era sempre a do celular. */
+  for (const v of db.vehicles) if (!v.phone && !v.tracker && v.updatedAt && validLat(num(v.lat)) && validLng(num(v.lng))) Object.assign(v, { phone: { lat: v.lat, lng: v.lng, acc: v.acc == null ? null : v.acc, at: v.updatedAt }, posSource: 'celular' });
   pruneRoutes();
 }
 /* O traçado das rotas ocupa espaço: guarda só de anteontem em diante. */
@@ -1613,5 +1691,6 @@ const server = http.createServer(async (req, res) => {
     console.log('Painel de Rotas em http://localhost:' + PORT + ' (dados: ' + store.kind + ')' + (ADMIN_PASSWORD ? '' : '  (ATENÇÃO: sem senha. Defina ADMIN_PASSWORD antes de publicar.)'));
     if (store.temporary) console.error('ATENÇÃO: sem DATABASE_URL, os dados ficam num arquivo temporário e serão apagados quando o servidor reiniciar.');
     resumePending();
+    if (A3_TOKEN) pollTrackers();
   });
 })();

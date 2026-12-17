@@ -63,6 +63,11 @@ const fake = http.createServer((req, res) => {
     const legs = []; for (let i = 1; i < pts.length; i++) { const d = hav([pts[i - 1][1], pts[i - 1][0]], [pts[i][1], pts[i][0]]) * 1.2; legs.push({ distance: d, duration: d / 8 }); }
     return res.end(JSON.stringify({ code: 'Ok', routes: [{ distance: legs.reduce((s, l) => s + l.distance, 0), duration: legs.reduce((s, l) => s + l.duration, 0), geometry: { type: 'LineString', coordinates: pts }, legs }] }));
   }
+  if (u.pathname === '/a3') {
+    fake.a3auth = req.headers.authorization;
+    if (fake.a3status) { res.statusCode = fake.a3status; return res.end('{}'); }
+    return res.end(JSON.stringify(fake.a3 || []));
+  }
   let mt;
   if ((mt = u.pathname.match(/^\/tomtom\/search\/2\/geocode\/(.+)\.json$/))) {
     const q = decodeURIComponent(mt[1]); fake.ttlog = (fake.ttlog || []).concat({ q, key: u.searchParams.get('key'), country: u.searchParams.get('countrySet') });
@@ -596,6 +601,50 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
       assert.strictEqual((await oc('POST', '/api/optimize', {})).body.engine, 'ors');
       const ob = fake.orsLog[n0].body; assert.deepStrictEqual(ob.vehicles.map(v => v.end), [[o.A.lng, o.A.lat], [o.B.lng, o.B.lat]]); ok('OpenRouteService recebe o depósito de cada veículo');
     } finally { dsrv.kill(); osrv.kill(); }
+
+    // rastreador A3
+    const A3 = require('../rastreador.js');
+    assert.strictEqual(A3.cleanToken(' Bearer "abc123" '), 'abc123');
+    assert.strictEqual(A3.parseDate('17-12-2026 09:07:50'), Date.parse('2026-12-17T12:07:50Z'));
+    const pr = A3.parseResponse({ dados: [{ DataGps: '17-12-2026 09:07:50', Placa: 'DZA-2450', ignicao: 'Ligada', latitude: '-22.5', longitude: '-051.393888', localizacao: 'Rua X', velocidade: '46 km/h' }, { Placa: 'XXX', latitude: '', longitude: '', DataGps: '' }] }, Date.parse('2026-12-17T13:00:00Z'));
+    assert.strictEqual(pr.size, 1); assert.deepStrictEqual(pr.get('DZA2450'), { lat: -22.5, lng: -51.393888, at: Date.parse('2026-12-17T12:07:50Z'), speed: 46, ignition: true, address: 'Rua X' }); ok('rastreador: converte os dados da A3');
+    const gps = (min = 0) => { const s = new Date(Date.now() - min * 60000 - 3 * 3600000).toISOString(); return s.slice(8, 10) + '-' + s.slice(5, 7) + '-' + s.slice(0, 4) + ' ' + s.slice(11, 19); };
+    const rec = (lat, lng, o = {}) => ({ DataGps: gps(o.min), Placa: 'TKH3I61', ignicao: o.ign || 'Ligada', latitude: String(lat), longitude: String(lng), localizacao: 'Rua Y', velocidade: (o.kmh || 0) + ' km/h' });
+    const adir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotasa-')), aport = port + 600;
+    fake.a3 = [rec(-22.70, -50.10, { ign: 'Desligada', min: 300 }), { ...rec(-10, -40), Placa: 'OUT0000' }];
+    const asrv = spawn('node', [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: aport, DATA_DIR: adir, ADMIN_PASSWORD: '', A3_TOKEN: '"tok3n"', A3_URL: 'http://localhost:' + fport + '/a3', A3_EVERY_MS: '150', OSRM_URL: 'http://localhost:' + fport, NOMINATIM_URL: 'http://localhost:' + fport, PHOTON_URL: '' }, stdio: ['ignore', 'ignore', 'ignore'] });
+    try {
+      const ab = 'http://localhost:' + aport;
+      const ac = async (m, p, b) => { const x = await fetch(ab + p, { method: m, headers: { 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); return { status: x.status, body: await x.json() }; };
+      for (let i = 0; i < 50; i++) { try { await fetch(ab + '/healthz'); break; } catch (e) { await wait(100); } }
+      await ac('POST', '/api/depots', { name: 'Matriz', lat: -22.785, lng: -50.205 });
+      const av = (await ac('POST', '/api/vehicles', { name: 'VAN JOÃO', plate: 'tkh-3i61' })).body, other = (await ac('POST', '/api/vehicles', { name: 'Sem rastreador', plate: 'ZZZ9Z99' })).body;
+      const veh = async () => (await ac('GET', '/api/state')).body.vehicles.find(v => v.id === av.id);
+      await wait(400);
+      let v = await veh(); assert.strictEqual(fake.a3auth, 'Bearer tok3n');
+      assert.strictEqual(v.lat, -22.70); assert.strictEqual(v.posSource, 'rastreador'); assert.strictEqual(v.tracker.ignition, false);
+      const st0 = (await ac('GET', '/api/state')).body; assert.ok(st0.tracker.on && st0.tracker.ok); assert.ok(!JSON.stringify(st0).includes('tok3n')); assert.ok(!st0.vehicles.find(x => x.id === other.id).tracker); ok('rastreador: liga pela placa e não expõe o token');
+      // estacionado longe do depósito antes de carregar: a rota sai do depósito
+      const start = async () => { await wait(900); return (await ac('GET', '/api/routes')).body[av.id].geometry[0]; };
+      const d1 = (await ac('POST', '/api/deliveries', { client: 'A', address: 'Rua A', lat: -22.79, lng: -50.21, vehicleId: av.id })).body;
+      assert.deepStrictEqual(await start(), [-22.785, -50.205]); ok('rastreador: carro parado fora antes de carregar não muda a saída do depósito');
+      // celular compartilhando não substitui o rastreador com sinal
+      assert.strictEqual((await ac('POST', '/api/driver/' + av.token + '/position', { lat: -23, lng: -51, acc: 10 })).status, 200);
+      assert.strictEqual((await veh()).lat, -22.70); assert.strictEqual((await ac('GET', '/api/driver/' + av.token)).body.vehicle.tracked, true); ok('rastreador com sinal vale mais que o celular');
+      // passou no depósito e saiu: a rota continua de onde ele está
+      fake.a3 = [rec(-22.785, -50.205)]; await wait(400); fake.a3 = [rec(-22.80, -50.22, { kmh: 46 })]; await wait(400);
+      v = await veh(); assert.strictEqual(v.tracker.speed, 46);
+      await ac('POST', '/api/deliveries', { client: 'B', address: 'Rua B', lat: -22.81, lng: -50.23, vehicleId: av.id });
+      assert.deepStrictEqual(await start(), [-22.80, -50.22]); ok('rastreador: depois de sair do depósito, a rota parte de onde o veículo está');
+      // rastreador sem sinal há 40 min com ignição ligada: vale o celular
+      fake.a3 = [rec(-22.80, -50.22, { kmh: 30, min: 40 })]; await wait(400);
+      assert.strictEqual((await veh()).posSource, 'celular'); ok('rastreador sem sinal: usa o celular');
+      // token recusado
+      fake.a3status = 401; await wait(700);
+      assert.match((await ac('GET', '/api/state')).body.tracker.error, /Token recusado/); ok('rastreador: avisa quando o token é recusado');
+      assert.strictEqual((await ac('POST', '/api/driver/' + av.token + '/deliver', { id: d1.id })).status, 200);
+      fake.a3status = 0;
+    } finally { asrv.kill(); }
 
     // persistência
     await wait(500); const saved = JSON.parse(fs.readFileSync(path.join(dir, 'data.json'), 'utf8'));
