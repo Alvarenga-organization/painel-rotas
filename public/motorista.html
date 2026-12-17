@@ -96,7 +96,7 @@ a.tel{color:var(--accent);font-weight:600}
   <section class="card">
     <div class="gps"><span class="dot" id="dot"></span><span id="gpstext">Localização não compartilhada</span></div>
     <button class="btn primary" id="btn-gps" type="button">Compartilhar minha localização</button>
-    <p class="muted">Mantenha esta tela aberta durante a rota para o escritório acompanhar o veículo.</p>
+    <p class="muted" id="gpshint">Mantenha esta tela aberta durante a rota para o escritório acompanhar o veículo.</p>
     <p id="msg"></p>
   </section>
   <section id="next"></section>
@@ -199,6 +199,8 @@ function render() {
   $('#title').textContent = 'Entregas de ' + dayName(day);
   $('#sub').textContent = v.name + (v.plate ? ' · ' + v.plate : '') + (v.driver ? ' · ' + v.driver : '');
   $('#d-day').value = day; $('#d-today').hidden = isToday;
+  $('#btn-gps').textContent = v.tracked ? 'Compartilhar minha localização (opcional)' : 'Compartilhar minha localização';
+  $('#gpshint').textContent = v.tracked ? 'O escritório já acompanha este veículo pelo rastreador. Compartilhar a localização ajuda a gravar o ponto exato dos clientes.' : 'Mantenha esta tela aberta durante a rota para o escritório acompanhar o veículo.';
   renderDepot();
   const st = data.stops, ok = st.filter(s => s.status === 'entregue').length, nok = st.filter(s => s.status === 'nao_entregue').length, open = st.filter(isOpen);
   $('#counts').replaceChildren(h('div', { class: 'ok' }, h('b', {}, ok), h('span', {}, 'entregues')), h('div', { class: 'warn' }, h('b', {}, nok), h('span', {}, 'não entregues')), h('div', {}, h('b', {}, open.length), h('span', {}, 'pendentes')));
