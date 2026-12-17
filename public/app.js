@@ -1184,9 +1184,12 @@ $('#cm-q').addEventListener('input', () => { clearTimeout(cmTimer); cmTimer = se
 ['#cm-uf', '#cm-city', '#cm-bairro'].forEach(id => $(id).addEventListener('change', () => { fillCmFilters(); drawClients(true); }));
 $('#cm-day').addEventListener('change', () => drawClients(true));
 $('#cm-approx').addEventListener('change', () => drawClients(true));
+$('#cm-veh').addEventListener('change', e => { if (e.target.checked) gVeh.addTo(map); else map.removeLayer(gVeh); });
 /* Mapa de clientes e mapa de entregas usam o mesmo mapa: troca as camadas. */
 function showClientLayer(on) {
-  for (const g of [gRoutes, gDel, gVeh]) { if (on) map.removeLayer(g); else if (!map.hasLayer(g)) g.addTo(map); }
+  for (const g of [gRoutes, gDel]) { if (on) map.removeLayer(g); else if (!map.hasLayer(g)) g.addTo(map); }
+  /* Os veículos aparecem nos dois mapas; no de clientes, dá para esconder. */
+  if (on && !$('#cm-veh').checked) map.removeLayer(gVeh); else gVeh.addTo(map);
   if (on) gClients.addTo(map); else { map.removeLayer(gClients); fitted = false; fitAll(); }
 }
 

@@ -27,9 +27,6 @@ h2{font-size:17px;margin:0}
 .chip.ok{color:var(--good);border-color:currentColor}
 .chip.warn{color:var(--warn);border-color:currentColor}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
-.gps{display:flex;align-items:center;gap:8px;font-size:14px}
-.dot{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
-.dot.on{background:var(--good)} .dot.err{background:var(--alta)}
 #msg{font-size:14px;color:var(--warn)}
 #msg:empty{display:none}
 label{font-size:14px;font-weight:600;display:grid;gap:4px}
@@ -94,12 +91,7 @@ a.tel{color:var(--accent);font-weight:600}
     <label>Esta carga sai do depósito<select id="dep"></select></label>
     <p class="muted" id="dephint"></p>
   </section>
-  <section class="card">
-    <div class="gps"><span class="dot" id="dot"></span><span id="gpstext">Localização não compartilhada</span></div>
-    <button class="btn primary" id="btn-gps" type="button">Compartilhar minha localização</button>
-    <p class="muted" id="gpshint">Mantenha esta tela aberta durante a rota para o escritório acompanhar o veículo.</p>
-    <p id="msg"></p>
-  </section>
+  <p id="msg" role="status"></p>
   <section id="next"></section>
 
   <section class="card" id="failbox" hidden>
@@ -156,7 +148,7 @@ const addDays = (s, n) => { const d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d
 const WD = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
 const dayName = s => (data && s === data.today ? 'hoje' : data && s === addDays(data.today, 1) ? 'amanhã' : WD[new Date(s + 'T12:00:00Z').getUTCDay()] + ', ' + s.slice(8, 10) + '/' + s.slice(5, 7));
 const isOpen = s => s.status === 'pendente' || s.status === 'em_andamento';
-let data = null, day = '', watchId = null, lastPos = null, lastSent = 0, sharing = false, wake = null, failStop = null, expanded = new Set();
+let data = null, day = '', failStop = null, expanded = new Set();
 
 async function call(path, body, method) {
   const r = await fetch('/api/driver/' + token + (path ? (path[0] === '?' ? '' : '/') + path : ''), body ? { method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
@@ -202,8 +194,6 @@ function render() {
   $('#title').textContent = 'Entregas de ' + dayName(day);
   $('#sub').textContent = v.name + (v.plate ? ' · ' + v.plate : '') + (v.driver ? ' · ' + v.driver : '');
   $('#d-day').value = day; $('#d-today').hidden = isToday;
-  $('#btn-gps').textContent = v.tracked ? 'Compartilhar minha localização (opcional)' : 'Compartilhar minha localização';
-  $('#gpshint').textContent = v.tracked ? 'O escritório já acompanha este veículo pelo rastreador. Compartilhar a localização ajuda a gravar o ponto exato dos clientes.' : 'Mantenha esta tela aberta durante a rota para o escritório acompanhar o veículo.';
   renderDepot();
   const st = data.stops, ok = st.filter(s => s.status === 'entregue').length, nok = st.filter(s => s.status === 'nao_entregue').length, open = st.filter(isOpen);
   $('#counts').replaceChildren(h('div', { class: 'ok' }, h('b', {}, ok), h('span', {}, 'entregues')), h('div', { class: 'warn' }, h('b', {}, nok), h('span', {}, 'não entregues')), h('div', {}, h('b', {}, open.length), h('span', {}, 'pendentes')));
@@ -399,35 +389,12 @@ $('#btn-opt').addEventListener('click', async () => {
     const saved = r.beforeKm - r.afterKm, note = $('#optnote');
     note.textContent = 'Rota otimizada ' + (r.fromGps ? 'a partir de onde você está' : 'a partir do depósito' + (data.depots && data.depots.length > 1 && data.depot ? ' ' + data.depot.name : '')) + ': ' + r.stops + ' paradas, cerca de ' + fmtKm(r.afterKm) +
       (saved > 0.05 ? ' (' + fmtKm(saved) + ' a menos que antes).' : ' (a ordem já era a melhor).') +
-      (r.unlocated ? ' ' + r.unlocated + ' sem endereço localizado ficaram no fim.' : '') + (r.fromGps || day !== data.today ? '' : ' Compartilhe a localização para otimizar a partir de onde você está.');
+      (r.unlocated ? ' ' + r.unlocated + ' sem endereço localizado ficaram no fim.' : '');
     note.hidden = false; say('');
     await load();
   } catch (e) { say(e.message); } finally { b.disabled = false; b.textContent = 'Otimizar minha rota'; }
 });
 $('#btn-logout').addEventListener('click', async () => { if (!confirm('Sair do painel neste celular?')) return; await fetch('/api/logout', { method: 'POST' }).catch(() => {}); location.replace('/login'); });
-/* ---------------- GPS ---------------- */
-function setGps(state, text) { $('#dot').className = 'dot ' + state; $('#gpstext').textContent = text; }
-async function send() {
-  if (!lastPos) return;
-  try { await call('position', lastPos); lastSent = Date.now(); setGps('on', 'Localização enviada às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })); }
-  catch (e) { setGps('err', 'Não consegui enviar a localização. Tentando de novo…'); }
-}
-function startGps() {
-  if (!navigator.geolocation) { say('Este navegador não oferece GPS.'); return; }
-  sharing = true; $('#btn-gps').hidden = true; setGps('', 'Procurando sinal de GPS…');
-  watchId = navigator.geolocation.watchPosition(p => {
-    lastPos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy || 0) };
-    if (Date.now() - lastSent > 5000) send();
-  }, err => {
-    sharing = false; $('#btn-gps').hidden = false;
-    setGps('err', err.code === 1 ? 'Permissão de localização negada.' : 'Sem sinal de GPS.');
-    say(err.code === 1 ? 'Libere a localização para este site nas configurações do navegador e toque de novo no botão.' : 'Vá para um local aberto e tente de novo.');
-  }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
-  if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => { wake = l; }).catch(() => {});
-}
-$('#btn-gps').addEventListener('click', startGps);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && sharing && navigator.wakeLock) navigator.wakeLock.request('screen').then(l => { wake = l; }).catch(() => {}); });
-setInterval(() => { if (sharing && lastPos && Date.now() - lastSent > 20000) send(); }, 5000);
 setInterval(load, 20000);
 load();
 </script>

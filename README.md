@@ -3,7 +3,7 @@
 Sistema para roteirizar entregas, ver os veículos no mapa em tempo real e importar a planilha do seu sistema.
 
 **O que ele faz**
-- Cadastro de veículos, com uma página para o celular de cada motorista, com login próprio (GPS em tempo real e botão "Entreguei").
+- Cadastro de veículos, com uma página para o celular de cada motorista, com login próprio e o botão "Entreguei".
 - Busca de endereço: digite, aperte Enter, escolha o resultado e veja a rota pelas ruas a partir do depósito.
 - Um ou vários depósitos: cada carga (veículo no dia) sai do depósito escolhido pelo painel ou pelo motorista.
 - Cadastro de clientes importado de planilha .xls, .xlsx ou .csv (código, nome e endereço). Ao criar uma entrega, digite o código ou o nome e o sistema sugere o cliente, com o endereço já localizado.
@@ -22,7 +22,7 @@ Sistema para roteirizar entregas, ver os veículos no mapa em tempo real e impor
 Para conferir o servidor sem internet: `npm test` (usa serviços de mapa simulados).
 
 ## Publicar na nuvem (para os motoristas acessarem)
-O GPS do celular só funciona em endereço seguro (https), que os serviços de hospedagem abaixo já fornecem.
+Use sempre o endereço seguro (https), que os serviços de hospedagem abaixo já fornecem.
 
 ### Opção gratuita: Render + Supabase
 Os dados ficam num banco Postgres gratuito (Supabase), porque o plano gratuito do Render não guarda arquivos entre reinícios.
@@ -56,7 +56,7 @@ Restaurar também salva o estado atual como backup, então dá para desfazer. De
 **Aviso vermelho no painel:** aparece se o app estiver na nuvem sem `DATABASE_URL` (os dados seriam apagados ao reiniciar) ou se o banco recusar a gravação. Não trabalhe com esse aviso na tela.
 
 **Limites do plano gratuito** (confira as regras atuais nos sites):
-- O Render "dorme" após uns 15 minutos sem nenhum acesso; o primeiro acesso depois disso demora cerca de 1 minuto. Enquanto alguém usa o painel ou um motorista envia GPS, ele fica acordado.
+- O Render "dorme" após uns 15 minutos sem nenhum acesso; o primeiro acesso depois disso demora cerca de 1 minuto. Enquanto alguém usa o painel ou está com a página do motorista aberta, ele fica acordado.
 - O Supabase pausa projetos gratuitos que ficam cerca de uma semana sem uso; é só reativar no painel.
 
 ### Variáveis de ambiente
@@ -91,9 +91,9 @@ Cadastre o token na variável `A3_TOKEN` e reinicie o app. A cada 30 segundos o 
 
 - **Mapa e aba Frota:** mostram onde está cada veículo, a velocidade, se está estacionado e de quando é a posição. Um aviso aparece se a A3 não responder, recusar o token ou não tiver a placa.
 - **Ícone e cor no mapa:** van ou caminhão, conforme o **Tipo** no cadastro do veículo. Andando, o pino tem a cor do veículo; parado com a ignição ligada, amarelo; desligado, vermelho; sem sinal, cinza. O nome embaixo do pino e a rota mantêm sempre a cor do veículo. Vermelho, verde e amarelo nunca são cor de veículo.
-- **Rastreador ou celular:** com o rastreador funcionando, é ele que vale. Se ficar mais de 15 minutos sem sinal com o veículo andando (ou a A3 fora do ar por esse tempo), vale a posição mais recente, inclusive a do celular.
+- **Só o rastreador:** a página do motorista não pede mais a localização do celular. Se o rastreador ficar sem sinal, o painel mostra a última posição dele, em cinza.
 - **Ponto de partida da rota:** a rota sai do depósito até o veículo deixar o depósito no dia ou ter alguma entrega iniciada ou registrada. Assim, um carro parado em casa de manhã não muda a rota.
-- **"Entreguei":** para aprender a posição do cliente, usa o celular, se estiver compartilhando; senão, o rastreador, só com o veículo parado e posição de até 3 minutos.
+- **"Entreguei":** para aprender a posição do cliente, usa o rastreador, só com o veículo parado e posição de até 3 minutos.
 - O token fica só no servidor e nunca vai para o navegador. A API da A3 usa `http://`, sem criptografia entre o servidor e a A3; se eles oferecerem `https://`, troque em `A3_URL`.
 
 ## Usuários e login
@@ -196,13 +196,13 @@ Aba **Resultados**: escolha o período (dia em operação, semana ou últimos 30
 "Planejado" é tudo que estava marcado para o dia. Uma entrega mudada de dia antes de ser feita conta só no dia novo. Uma entrega enviada para o dia seguinte conta como "não entregue (Reagendada)" no dia original e como planejada no dia seguinte.
 
 ## Mapa de clientes
-Aba **Mapa de clientes**: o mapa passa a mostrar todos os clientes cadastrados que têm localização, usando o mesmo endereço e a mesma posição do cadastro. Filtre por estado, cidade e bairro, busque por código, nome ou endereço, ou veja só os que estão nas entregas do dia em operação (pontos maiores, em azul). Clique no ponto para ver nome, endereço, telefone e observação, e use "Incluir nas entregas" para colocar o cliente no dia em operação. Clientes ainda não localizados não aparecem; corrija-os na aba Clientes.
+Aba **Mapa de clientes**: o mapa passa a mostrar todos os clientes cadastrados que têm localização, usando o mesmo endereço e a mesma posição do cadastro. Filtre por estado, cidade e bairro, busque por código, nome ou endereço, ou veja só os que estão nas entregas do dia em operação (pontos maiores, em azul). Clique no ponto para ver nome, endereço, telefone e observação, e use "Incluir nas entregas" para colocar o cliente no dia em operação. Os veículos também aparecem, ao vivo; desmarque **Mostrar os veículos** para escondê-los. Clientes ainda não localizados não aparecem; corrija-os na aba Clientes.
 
 ## Rota montada pelo motorista
 Na página dele, o motorista pode:
 - **Montar a rota:** buscar clientes do cadastro pelo código ou nome, ou informar nome e endereço de um cliente sem cadastro. Ele só pode tirar da rota as paradas que ele mesmo incluiu.
 - **Mudar a ordem** das visitas com ↑ e ↓.
-- **Otimizar a rota:** o botão "Otimizar minha rota" calcula a ordem mais curta das paradas pendentes, a partir de onde ele está (com a localização compartilhada) ou do depósito, terminando no depósito. Paradas com prioridade alta vêm antes. Paradas sem endereço localizado ficam no fim.
+- **Otimizar a rota:** o botão "Otimizar minha rota" calcula a ordem mais curta das paradas pendentes, a partir de onde o veículo está, pelo rastreador, ou do depósito, terminando no depósito. Paradas com prioridade alta vêm antes. Paradas sem endereço localizado ficam no fim.
 
 A rota é traçada pelas ruas e aparece na hora no mapa do painel, marcada como "Rota montada pelo motorista". **"Otimizar rotas" do painel não mexe nela** enquanto houver paradas pendentes que ele incluiu, reordenou ou otimizou; os outros veículos são otimizados normalmente.
 
@@ -228,7 +228,7 @@ O "Otimizar rotas" passa a dividir as entregas entre os veículos e ordenar as p
 ## Posição certa dos clientes: conferir e aprender nas entregas
 Nenhum serviço de mapa acerta todos os números de casa. O sistema guarda a posição de cada cliente e melhora com o uso:
 - **Conferir:** na aba **Mapa de clientes**, marque "Só os com posição aproximada". Clique no ponto amarelo e use **Corrigir posição**: depois clique no local exato. Ponto marcado à mão nunca é trocado pelo sistema.
-- **Aprender nas entregas:** com a localização do celular ligada, quando o motorista toca **Entreguei** o sistema anota onde ele está. Quando duas entregas ao mesmo cliente, em dias diferentes, caem no mesmo ponto (até 40 m), essa vira a posição do cliente ("Posição confirmada pelo GPS do motorista"). Não conta: GPS com precisão pior que 60 m, posição enviada há mais de 3 minutos, toque feito no depósito ou a mais de 3 km do ponto atual do cliente.
+- **Aprender nas entregas:** quando o motorista toca **Entreguei**, o sistema anota onde o veículo está parado, pelo rastreador. Quando duas entregas ao mesmo cliente, em dias diferentes, caem no mesmo ponto (até 40 m), essa vira a posição do cliente ("Posição confirmada pelo GPS do motorista"). Não conta: veículo andando, posição enviada há mais de 3 minutos, toque feito no depósito ou a mais de 3 km do ponto atual do cliente.
 
 ## Mais precisão nos endereços (opcional): Google
 Se você tiver as duas chaves (Google e TomTom), o Google é usado. A busca gratuita (OpenStreetMap) erra ou não conhece algumas ruas e números do Brasil. Para melhorar muito a precisão, crie uma chave da API "Geocoding" no Google Cloud e informe na variável `GOOGLE_MAPS_KEY`. O sistema passa a usar o Google para localizar os clientes (com CEP e número) e continua guardando o resultado para não pagar duas vezes. Confira o preço e a cota gratuita atuais no site do Google antes de ativar; a conta exige cartão.
