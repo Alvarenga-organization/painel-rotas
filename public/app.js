@@ -19,6 +19,7 @@ async function api(method, path, body) {
   if (!r.ok) throw new Error(j.error || 'Erro ' + r.status);
   return j;
 }
+const fmtInt = n => Math.round(n).toLocaleString('pt-BR');
 const fmtKm = km => km.toFixed(1).replace('.', ',') + ' km';
 const fmtMin = m => (m < 60 ? Math.round(m) + ' min' : Math.floor(m / 60) + ' h ' + String(Math.round(m % 60)).padStart(2, '0'));
 const fmtHour = t => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
@@ -199,6 +200,7 @@ function deliveryRow(d, vc) {
     h('div', {}, h('div', { class: 'who' }, d.code ? h('span', { class: 'code' }, d.code) : null, d.client), h('div', { class: 'addr' }, d.address),
       h('div', { class: 'chips' },
         statusChip(d),
+        d.boxes ? h('span', { class: 'chip', title: 'Pedido ' + (d.orders || []).join(', ') }, d.boxes + ' cx') : null,
         d.priority === 'alta' && open ? h('span', { class: 'chip alta' }, 'Prioridade alta') : null,
         locating ? h('span', { class: 'chip' }, 'Localizando…') : null,
         failed ? h('span', { class: 'chip warn' }, d.geoError || 'Não encontrado') : null,
@@ -213,6 +215,15 @@ function deliveryRow(d, vc) {
         failed ? h('button', { type: 'button', title: 'Tentar localizar de novo', 'aria-label': 'Tentar localizar de novo', onclick: e => { e.stopPropagation(); api('PATCH', '/api/deliveries/' + d.id, { retry: true }).catch(x => toast(x.message)); } }, '↻') : null,
         open ? h('button', { type: 'button', title: 'Editar', 'aria-label': 'Editar entrega de ' + d.client, onclick: e => { e.stopPropagation(); startEdit(d); } }, '✎') : null,
         h('button', { type: 'button', title: 'Remover', 'aria-label': 'Remover entrega de ' + d.client, onclick: e => { e.stopPropagation(); if (confirm(delMsg)) api('DELETE', '/api/deliveries/' + d.id).catch(x => toast(x.message)); } }, '×'))));
+}
+/* Entregas de um veículo; com cargas planejadas, separadas por viagem. */
+function tripRows(ds, v) {
+  const trips = [...new Set(ds.map(d => d.trip || 1))].sort((a, b) => a - b);
+  if (!ds.some(d => d.trip)) return ds.map(d => deliveryRow(d, colorOf(v.id)));
+  return trips.flatMap(t => {
+    const list = ds.filter(d => (d.trip || 1) === t);
+    return [h('div', { class: 'tripsep' }, h('b', {}, 'Viagem ' + t), ' · ' + list.length + ' clientes · ' + fmtInt(list.reduce((s, d) => s + (d.boxes || 0), 0)) + ' caixas'), ...list.map(d => deliveryRow(d, colorOf(v.id)))];
+  });
 }
 function focusDelivery(d) {
   selected = d.id;
@@ -234,7 +245,7 @@ function renderList() {
         h('span', { class: 'meta' }, ok + '/' + ds.length + ' entregues' + (nok ? ' · ' + nok + ' não entregue' + (nok > 1 ? 's' : '') : '') + (r && pend ? ' · ' + fmtKm(r.distanceM / 1000) + ' · ' + fmtMin(r.durationS / 60) : '')),
         manyDepots() && depotOfLoad(v.id, opDay) ? h('span', { class: 'chip' }, 'Sai de ' + depotOfLoad(v.id, opDay).name) : null,
         own ? h('span', { class: 'chip next', title: '"Otimizar rotas" não mexe nesta rota enquanto houver paradas pendentes montadas pelo motorista.' }, 'Rota montada pelo motorista') : null),
-      ds.map(d => deliveryRow(d, colorOf(v.id)))));
+      tripRows(ds, v)));
   }
   const noVeh = d => !S.vehicles.some(v => v.id === d.vehicleId);
   const loose = all.filter(d => d.geoStatus === 'ok' && isOpen(d) && noVeh(d));
@@ -767,7 +778,7 @@ function weekRow(d) {
   return h('div', { class: 'wrow' + (open ? '' : ' closed') },
     open ? h('input', { type: 'checkbox', 'aria-label': 'Selecionar ' + d.client, checked: wkSel.has(d.id), onchange: e => { if (e.target.checked) wkSel.add(d.id); else wkSel.delete(d.id); renderMoveBar(); } }) : h('span'),
     h('div', {}, h('div', { class: 'who' }, d.code ? h('span', { class: 'code' }, d.code) : null, d.client),
-      h('div', { class: 'chips' }, h('span', { class: 'chip', style: v ? 'color:' + colorOf(v.id) + ';border-color:currentColor' : '' }, v ? v.name : 'Sem veículo'), statusChip(d), d.priority === 'alta' && open ? h('span', { class: 'chip alta' }, 'Alta') : null)),
+      h('div', { class: 'chips' }, h('span', { class: 'chip', style: v ? 'color:' + colorOf(v.id) + ';border-color:currentColor' : '' }, (v ? v.name : 'Sem veículo') + (d.trip ? ' · viagem ' + d.trip : '')), d.boxes ? h('span', { class: 'chip' }, d.boxes + ' cx') : null, statusChip(d), d.priority === 'alta' && open ? h('span', { class: 'chip alta' }, 'Alta') : null)),
     date);
 }
 async function renderWeek() {
@@ -818,6 +829,111 @@ $('#wk-move').addEventListener('click', async () => {
     toast(r.moved + ' entrega(s) movida(s) para ' + dayLabel(to) + '.' + (r.skipped.length ? ' Não movidas: ' + r.skipped.slice(0, 3).join(', ') + (r.skipped.length > 3 ? '…' : '') : ''));
   } catch (e) { toast(e.message); }
 });
+
+/* ---------------- planejar a semana pelo relatório de pedidos (PDF) ---------------- */
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/';
+let plOrders = [], plan = null, plBusy = false;
+async function readPdf(file) {
+  let lib;
+  try { lib = await import(PDFJS + 'pdf.min.mjs'); } catch (e) { throw new Error('O leitor de PDF não carregou. Verifique a internet e tente de novo.'); }
+  lib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
+  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise, pages = [];
+  for (let i = 1; i <= doc.numPages; i++) pages.push((await (await doc.getPage(i)).getTextContent()).items.filter(t => t.str).map(t => ({ s: t.str, x: t.transform[4], y: t.transform[5] })));
+  return Pedidos.parse(pages);
+}
+$('#pl-file').addEventListener('change', async e => {
+  const files = [...e.target.files], note = $('#pl-read');
+  if (!files.length) return;
+  note.className = 'hint'; note.textContent = 'Lendo o relatório…'; plan = null; plOrders = []; renderPlan();
+  const by = new Map(), msgs = []; let warn = false;
+  for (const f of files) {
+    try {
+      const r = await readPdf(f);
+      if (!r.orders.length) { msgs.push(f.name + ': nenhum pedido encontrado. Use o relatório "Pedidos de Venda Não faturados", exportado em PDF (não escaneado).'); warn = true; continue; }
+      r.orders.forEach(o => by.set(o.number, o));
+      const same = r.reported.orders === r.orders.length && r.reported.boxes !== null && Math.abs(r.reported.boxes - r.boxes) < 1;
+      msgs.push((files.length > 1 ? f.name + ': ' : '') + r.orders.length + ' pedidos, ' + fmtInt(r.boxes) + ' caixas' + (same ? '. Confere com o total do relatório.' : r.reported.orders === null ? '. O total do relatório não foi encontrado para conferir.' : '. ATENÇÃO: o relatório informa ' + r.reported.orders + ' pedidos e ' + fmtInt(r.reported.boxes || 0) + ' caixas.'));
+      if (!same) warn = true;
+    } catch (x) { msgs.push(f.name + ': ' + x.message); warn = true; }
+  }
+  plOrders = [...by.values()];
+  note.className = 'hint' + (warn ? ' warn' : ''); note.textContent = msgs.join(' ');
+  $('#pl-form').hidden = !plOrders.length; renderPlanForm();
+});
+function renderPlanForm() {
+  const vb = $('#pl-vans'), key = S.vehicles.map(v => v.id + v.name + v.kind + v.active).join();
+  if (vb.dataset.k !== key) {
+    const had = vb.dataset.k ? new Set(checked('#pl-vans')) : null; vb.dataset.k = key;
+    vb.replaceChildren(...S.vehicles.map(v => h('label', {}, h('input', { type: 'checkbox', value: v.id, checked: had ? had.has(v.id) : v.active && v.kind !== 'caminhao' }), v.name)));
+  }
+  const db = $('#pl-days');
+  if (db.dataset.k !== S.today && S.today) {
+    db.dataset.k = S.today;
+    db.replaceChildren(...Array.from({ length: 8 }, (_, i) => addDays(S.today, i)).map((d, i) => h('label', {}, h('input', { type: 'checkbox', value: d, checked: i > 0 && !['Sáb', 'Dom'].includes(wdName(d)) }), wdName(d) + ' ' + fmtDay(d) + (i ? '' : ' (hoje)'))));
+  }
+}
+const checked = sel => [...document.querySelectorAll(sel + ' input:checked')].map(x => x.value);
+const planBody = () => ({ orders: plOrders.map(({ number, date, code, client, boxes }) => ({ number, date, code, client, boxes })), vans: checked('#pl-vans'), days: checked('#pl-days'), cap: +$('#pl-cap').value, tripsPerDay: +$('#pl-trips').value, workH: +$('#pl-work').value, stopMin: +$('#pl-stop').value, maxKm: +$('#pl-max').value, replan: $('#pl-replan').checked });
+let plSent = null;
+async function runPlan(body) {
+  if (plBusy) return; plBusy = true;
+  const b = $('#pl-go'); b.disabled = true; b.textContent = 'Calculando as cargas…';
+  try { plan = await api('POST', '/api/plan', body); plSent = { ...body, loads: undefined }; renderPlan(); }
+  catch (e) { toast(e.message); } finally { plBusy = false; b.disabled = false; b.textContent = 'Gerar proposta'; }
+}
+$('#pl-form').addEventListener('submit', e => { e.preventDefault(); runPlan(planBody()); });
+/* Move um cliente para outra carga, para uma viagem nova ou para fora da semana, e refaz as contas. */
+function movePlan(key, to) {
+  const loads = plan.loads.map(l => ({ vehicleId: l.vehicleId, date: l.date, trip: l.trip, keys: l.items.map(i => i.key).filter(k => k !== key) }));
+  if (to.startsWith('new:')) { const [, vehicleId, date] = to.split(':'); loads.push({ vehicleId, date, trip: 99, keys: [key] }); }
+  else if (to !== 'out') loads[+to].keys.push(key);
+  runPlan({ ...plSent, loads: loads.filter(l => l.keys.length) });
+}
+const vName = id => (S.vehicles.find(v => v.id === id) || { name: 'Veículo removido' }).name;
+const pctTxt = p => p.toFixed(1).replace('.', ',') + '%';
+const LEVEL = { ok: ['✓ Viável', 'ok'], warn: ['! Viável com atenção', 'warn'], bad: ['✕ Não recomendada', 'alta'] };
+function planMoveSelect(it, cur) {
+  const slots = plSent.days.flatMap(d => plSent.vans.map(v => [v, d])).filter(([v, d]) => plan.loads.filter(l => l.vehicleId === v && l.date === d).length < plSent.tripsPerDay);
+  return h('select', { class: 'plmove', 'aria-label': 'Mudar a carga de ' + it.client, onchange: e => movePlan(it.key, e.target.value) }, h('option', { value: '' }, cur === null ? 'Incluir em…' : 'Mover…'),
+    ...plan.loads.map((l, i) => (i === cur ? null : h('option', { value: String(i) }, wdName(l.date) + ' ' + fmtDay(l.date) + ' · ' + vName(l.vehicleId) + ' · viagem ' + l.trip + ' (livre ' + l.free + ')'))),
+    ...slots.map(([v, d]) => h('option', { value: 'new:' + v + ':' + d }, 'Viagem nova: ' + wdName(d) + ' ' + fmtDay(d) + ' · ' + vName(v))),
+    cur === null ? null : h('option', { value: 'out' }, 'Deixar fora desta semana'));
+}
+const planName = it => [h('div', { class: 'who' }, h('span', { class: 'code' }, it.code), it.client), h('div', { class: 'addr' }, [it.bairro, it.city].filter(Boolean).join(' · ') + ' · pedido ' + it.orders.join(', ') + (it.approx ? ' · posição aproximada' : ''))];
+function renderPlan() {
+  const box = $('#pl-out'); box.replaceChildren();
+  if (!plan) return;
+  const t = plan.totals, issue = (title, rows) => h('div', { class: 'card plissue' }, h('h3', {}, title), h('ul', {}, rows.map(r => h('li', {}, r))));
+  if (plan.already.length) box.append(issue(plan.already.length + ' pedidos já estão no painel e ficaram de fora', plan.already.slice(0, 30).map(a => a.number + ' · ' + a.client + ' · ' + a.boxes + ' cx · ' + (a.state === 'entregue' ? 'entregue' : 'planejado') + ' em ' + fmtDay(a.date))));
+  if (plan.pending.length) box.append(issue('Fora do plano: ' + plan.pending.length + ' clientes, ' + fmtInt(t.pendingBoxes) + ' caixas', plan.pending.map(p => [h('b', {}, p.code + ' · ' + p.client), ' · ' + p.boxes + ' cx. ' + p.reason + (p.address ? ' (' + p.address + ')' : '')])));
+  if (plan.warnings.length) box.append(issue('Confira', plan.warnings));
+  if (plan.left.length) box.append(h('div', { class: 'card plissue' }, h('h3', {}, 'Sem carga nesta semana: ' + fmtInt(plan.left.reduce((s, i) => s + i.boxes, 0)) + ' caixas'), plan.left.map(it => h('div', { class: 'plrow' }, h('div', {}, planName(it), planMoveSelect(it, null)), h('b', {}, it.boxes + ' cx')))));
+  if (!plan.loads.length) { box.append(h('div', { class: 'empty' }, 'Nenhuma carga para planejar com estes pedidos.')); return; }
+  const card = (label, value, sub) => h('div', { class: 'stat' }, h('span', { class: 'lbl' }, label), h('b', {}, value), h('small', {}, sub));
+  box.append(h('div', { class: 'stats' }, card('Caixas planejadas', fmtInt(t.boxes), 'de ' + t.orders + ' pedidos lidos'), card('Viagens', String(t.loads), 'em ' + t.days + ' dia' + (t.days > 1 ? 's' : '')), card('Ocupação média', pctTxt(t.pct), 'de ' + plan.cap + ' caixas'), card('Saída', plan.depot, plan.estimated ? 'tempos estimados em linha reta' : 'tempos pelas ruas')));
+  let day = '';
+  plan.loads.forEach((l, i) => {
+    if (l.date !== day) { day = l.date; const ds = plan.loads.filter(x => x.date === day); box.append(h('h2', { class: 'plday' }, dayLabel(day), h('span', { class: 'hint' }, ds.length + ' viage' + (ds.length > 1 ? 'ns' : 'm') + ' · ' + fmtInt(ds.reduce((s, x) => s + x.boxes, 0)) + ' caixas'))); }
+    box.append(h('section', { class: 'vcard plload', style: '--c:' + colorOf(l.vehicleId) },
+      h('div', { class: 'vhead' }, h('h2', {}, vName(l.vehicleId) + ' · Viagem ' + l.trip), h('span', { class: 'chip ' + LEVEL[l.level][1] }, LEVEL[l.level][0])),
+      h('div', { class: 'plsum' }, h('b', {}, l.boxes + ' / ' + plan.cap + ' caixas'), h('span', {}, pctTxt(l.pct) + ' ocupada'), h('span', {}, l.free >= 0 ? 'restam ' + l.free : 'excesso de ' + -l.free)),
+      h('div', { class: 'progress' }, h('i', { style: 'width:' + Math.min(100, l.pct) + '%;background:var(' + ({ ok: '--good', warn: '--warn', bad: '--alta' })[l.level] + ')' })),
+      h('p', { class: 'hint' }, l.items.length + ' clientes · cerca de ' + l.km + ' km e ' + fmtMin(l.minutes) + (plan.loads.filter(x => x.vehicleId === l.vehicleId && x.date === l.date).length > 1 ? ' · dia da van: ' + fmtMin(l.dayMinutes) : '')),
+      l.why.length ? h('p', { class: 'hint warn' }, 'Atenção: ' + l.why.join('; ') + '.') : null,
+      l.items.map((it, n) => h('div', { class: 'plrow' }, h('span', { class: 'plnum' }, n + 1), h('div', {}, planName(it), planMoveSelect(it, i)), h('b', {}, it.boxes + ' cx')))));
+  });
+  box.append(h('div', { class: 'card plapply' }, h('p', { class: 'hint' }, 'Ao enviar, cada cliente vira uma entrega no dia, na van e na viagem acima, com a rota traçada e a lista no celular do motorista.'), h('button', { class: 'btn primary', type: 'button', onclick: applyPlan }, 'Enviar ' + t.loads + ' viagens para o painel')));
+}
+async function applyPlan(e) {
+  const b = e.currentTarget;
+  if (!confirm('Criar as entregas de ' + plan.totals.loads + ' viagens no painel?')) return;
+  b.disabled = true;
+  try {
+    const r = await api('POST', '/api/plan/apply', { replan: plSent.replan, loads: plan.loads.map(l => ({ vehicleId: l.vehicleId, date: l.date, trip: l.trip, items: l.items.map(i => ({ clientId: i.clientId, boxes: i.boxes, orders: i.orders })) })) });
+    plan = null; plOrders = []; renderPlan(); $('#pl-file').value = ''; $('#pl-form').hidden = true; $('#pl-read').textContent = '';
+    toast(r.created + ' entregas criadas no painel.'); setOpDay(r.first); selectTab('p-del');
+  } catch (x) { toast(x.message); b.disabled = false; }
+}
 
 /* ---------------- planejado x realizado ---------------- */
 let resRange = null, resTimer = null, resSeq = 0;
@@ -949,7 +1065,7 @@ function showClientLayer(on) {
 }
 
 /* ---------------- abas, atualização e conexão ---------------- */
-const TABS = [['t-del', 'p-del'], ['t-week', 'p-week'], ['t-res', 'p-res'], ['t-imp', 'p-imp'], ['t-cmap', 'p-cmap'], ['t-veh', 'p-veh']];
+const TABS = [['t-del', 'p-del'], ['t-plan', 'p-plan'], ['t-week', 'p-week'], ['t-res', 'p-res'], ['t-imp', 'p-imp'], ['t-cmap', 'p-cmap'], ['t-veh', 'p-veh']];
 let selectedTab = 'p-del';
 function selectTab(p) {
   const prev = selectedTab;
@@ -957,6 +1073,7 @@ function selectTab(p) {
   TABS.forEach(([t2, p2]) => { $('#' + t2).setAttribute('aria-selected', String(p2 === p)); $('#' + p2).hidden = p2 !== p; });
   if (p === 'p-cmap' && prev !== 'p-cmap') { showClientLayer(true); loadClientMap(); }
   if (prev === 'p-cmap' && p !== 'p-cmap') showClientLayer(false);
+  if (p === 'p-plan') renderPlanForm();
   if (p === 'p-week') { if (!wkStart) wkStart = monday(opDay); renderWeek(); }
   if (p === 'p-res') { if (!resRange) setRange('week'); else loadReport(); }
 }
