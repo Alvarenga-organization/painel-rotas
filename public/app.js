@@ -83,7 +83,9 @@ const depotPinTxt = dp => (manyDepots() ? 'D' + (S.depots.indexOf(dp) + 1) : 'D'
 const map = L.map('map').setView([-15.78, -47.93], 4);
 const streetLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap', referrerPolicy: 'origin' }).addTo(map);
 /* Satélite: imagem + só os nomes por cima, sem o desenho das ruas. O botão só aparece se o servidor tiver a chave. */
-const satLayer = L.tileLayer('/tiles/sat/{z}/{x}/{y}', { maxZoom: 19, attribution: 'Imagens © TomTom' }), namesLayer = L.tileLayer('/tiles/rotulos/{z}/{x}/{y}', { maxZoom: 19 });
+/* Em telas de alta densidade (celulares), pede um nível de zoom a mais e mostra na metade do tamanho: a foto fica bem mais nítida. */
+const satSharp = L.Browser.retina ? { tileSize: 128, zoomOffset: 1, maxNativeZoom: 18 } : {};
+const satLayer = L.tileLayer('/tiles/sat/{z}/{x}/{y}', { maxZoom: 19, attribution: 'Imagens © TomTom', className: 'sat-img', ...satSharp }), namesLayer = L.tileLayer('/tiles/rotulos/{z}/{x}/{y}', { maxZoom: 19, className: 'sat-names' });
 let satShown = false, satFailed = 0, satLoaded = 0;
 function showSatellite(on, keep = true) {
   if (on !== satShown) {
