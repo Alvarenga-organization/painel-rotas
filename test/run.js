@@ -739,6 +739,30 @@ const fetch = async (url, opt = {}) => {
     } finally { psrv.kill(); }
     }
 
+    // cadastro de clientes à mão
+    {
+      const geoDone = async id => { for (let i = 0; i < 60; i++) { const x = (await call('GET', '/api/clients/' + id)).body; if (x.geoStatus !== 'pendente') return x; await wait(100); } throw new Error('não localizou'); };
+      assert.strictEqual((await call('POST', '/api/clients', { name: '' })).status, 400); assert.strictEqual((await call('POST', '/api/clients', { name: 'Sem endereço' })).status, 400);
+      assert.strictEqual((await call('POST', '/api/clients', { name: 'X', street: 'Rua A, 1', cep: '123' })).status, 400); assert.strictEqual((await call('POST', '/api/clients', { name: 'X', street: 'Rua A, 1', uf: 'XX' })).status, 400);
+      let n = await call('POST', '/api/clients', { code: 'M900', name: 'Mercado Manual 33', street: 'Rua das Palmeiras, 50', bairro: 'Centro', city: 'Contagem', uf: 'mg', phone: '(31) 99999-0000', notes: 'Fundos' });
+      assert.strictEqual(n.status, 201, JSON.stringify(n.body)); assert.strictEqual(n.body.name, 'Mercado Manual 33'); const c1 = await geoDone(n.body.id); assert.strictEqual(c1.geoStatus, 'ok'); assert.match(c1.address, /Palmeiras, 50.*Contagem\/MG/);
+      n = await call('POST', '/api/clients', { code: 'm900', name: 'Outro', street: 'Rua B, 2' }); assert.strictEqual(n.status, 409); assert.match(n.body.error, /Mercado Manual/); ok('cadastra cliente à mão, localiza e recusa código repetido');
+      let l = (await call('GET', '/api/clients/list?q=M900')).body; assert.strictEqual(l.total, 1); l = (await call('GET', '/api/clients/list?limit=2')).body; assert.ok(l.total > 2 && l.clients.length === 2);
+      const day9 = (await call('GET', '/api/state')).body.today, dl = (await call('POST', '/api/deliveries', { clientId: c1.id, client: c1.name, address: c1.address, notes: c1.notes, date: day9 })).body;
+      const dOf = async () => (await call('GET', '/api/state')).body.deliveries.find(x => x.id === dl.id);
+      const put = b => call('PUT', '/api/clients/' + c1.id, { ...c1, ...b, lat: undefined, lng: undefined });
+      assert.strictEqual((await put({ name: 'Mercado Novo', notes: 'Portão azul' })).body.geoStatus, 'ok'); let d9 = await dOf(); assert.strictEqual(d9.client, 'Mercado Novo'); assert.strictEqual(d9.notes, 'Portão azul'); assert.strictEqual(d9.lat, c1.lat); ok('mudar só o nome não mexe na posição e atualiza a entrega aberta');
+      assert.strictEqual((await put({ name: 'Mercado Novo', street: 'Avenida Outra, 700' })).body.geoStatus, 'pendente'); const c2 = await geoDone(c1.id); await wait(100); d9 = await dOf(); assert.notStrictEqual(c2.lat, c1.lat); assert.strictEqual(d9.lat, c2.lat); assert.match(d9.address, /Outra, 700/); ok('mudar o endereço localiza de novo e leva a entrega junto');
+      let k = await call('PUT', '/api/clients/' + c1.id, { ...c2, lat: -19.95, lng: -44.05 }); assert.strictEqual(k.body.geoSource, 'manual'); assert.strictEqual((await dOf()).lat, -19.95);
+      k = await call('PUT', '/api/clients/' + c1.id, { ...k.body, lat: undefined, lng: undefined, street: 'Avenida Outra, 702', keepPoint: true }); assert.strictEqual(k.body.lat, -19.95); assert.strictEqual(k.body.geoStatus, 'ok'); ok('ponto marcado no mapa pode ser mantido ao mudar o endereço');
+      const imp = r => call('POST', '/api/clients/import', { rows: [{ code: 'M900', client: 'NOME DA PLANILHA', bairro: 'Centro', city: 'Contagem', uf: 'MG', ...r }] });
+      await imp({ street: 'Rua Velha, 1' }); let i9 = (await call('GET', '/api/clients/' + c1.id)).body; assert.strictEqual(i9.name, 'Mercado Novo'); assert.match(i9.address, /Outra, 702/);
+      await imp({ street: 'Rua Velha, 1' }); i9 = (await call('GET', '/api/clients/' + c1.id)).body; assert.match(i9.address, /Outra, 702/);
+      await imp({ street: 'Rua Nova da Planilha, 9' }); i9 = await geoDone(c1.id); assert.match(i9.address, /Nova da Planilha, 9/); ok('reimportar a planilha não desfaz a edição, a menos que o endereço mude nela');
+      const cp = await call('GET', '/api/cep/13346250'); assert.strictEqual(cp.body.city, 'Indaiatuba'); assert.strictEqual((await call('GET', '/api/cep/00000001')).status, 404); ok('CEP preenche o endereço');
+      assert.strictEqual((await call('DELETE', '/api/clients/' + c1.id)).status, 200); assert.strictEqual((await call('GET', '/api/clients/' + c1.id)).status, 404); await call('DELETE', '/api/deliveries/' + dl.id);
+    }
+
     // usuários
     {
       const ana = await loginAt(base, 'ANA', 'senha-da-ana'), C = { Cookie: ana.cookie }; assert.strictEqual(ana.body.home, '/m/' + v2.token);
@@ -767,7 +791,7 @@ const fetch = async (url, opt = {}) => {
       const vs = await (await vf('GET', '/api/state')).json(); assert.strictEqual(vs.readOnly, true); assert.ok(vs.vehicles.length && vs.vehicles.every(v => v.token === undefined)); assert.ok(!JSON.stringify(vs).includes(tok));
       const before = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8'), writes = [...new Set([...before.matchAll(/p === '(\/api\/[a-z/-]+)' && m === '(POST|PUT|PATCH|DELETE)'/g)].map(x => x[2] + ' ' + x[1]))]; assert.ok(writes.length >= 15);
       const snap = JSON.stringify((await call('GET', '/api/state')).body.deliveries);
-      for (const w of writes.concat('PATCH /api/vehicles/' + v1.id, 'DELETE /api/vehicles/' + v1.id, 'DELETE /api/deliveries/' + first.id, 'PATCH /api/users/' + uChefe.id, 'GET /api/users', 'GET /api/geocode?q=rua', 'GET /api/driver/' + tok, 'POST /api/driver/' + tok + '/deliver', 'POST /api/driver/' + tok + '/depot')) { const [m, p] = w.split(' '); assert.strictEqual((await vf(m, p, m === 'GET' ? null : {})).status, 403, w); }
+      for (const w of writes.concat('PATCH /api/vehicles/' + v1.id, 'DELETE /api/vehicles/' + v1.id, 'DELETE /api/deliveries/' + first.id, 'PATCH /api/users/' + uChefe.id, 'GET /api/users', 'GET /api/clients/list', 'PUT /api/clients/abc', 'GET /api/geocode?q=rua', 'GET /api/driver/' + tok, 'POST /api/driver/' + tok + '/deliver', 'POST /api/driver/' + tok + '/depot')) { const [m, p] = w.split(' '); assert.strictEqual((await vf(m, p, m === 'GET' ? null : {})).status, 403, w); }
       assert.strictEqual(JSON.stringify((await call('GET', '/api/state')).body.deliveries), snap); assert.strictEqual((await vf('GET', '/m/' + tok)).headers.get('location'), '/'); ok('usuário de consulta vê o painel e não consegue alterar nada (' + writes.length + ' ações testadas)');
       {
         const ac = new AbortController(), rs = await rawFetch(base + '/api/events', { headers: { Cookie: vis.cookie }, signal: ac.signal }), rd = rs.body.getReader(), dec = new TextDecoder(); let buf = '';

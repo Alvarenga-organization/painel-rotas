@@ -572,6 +572,10 @@ map.on('click', e => {
     if (!$('#f-addr').value.trim()) toast('Ponto marcado. Escreva também o endereço (ou uma referência) no campo Endereço.');
     return;
   }
+  if (pickForm) {
+    pickForm = false; formPt = { lat: Math.round(e.latlng.lat * 1e6) / 1e6, lng: Math.round(e.latlng.lng * 1e6) / 1e6 };
+    showFormPoint(); return;
+  }
   if (pickClientId) {
     const id = pickClientId; pickClientId = null;
     api('PATCH', '/api/clients/' + id, { lat: Math.round(e.latlng.lat * 1e6) / 1e6, lng: Math.round(e.latlng.lng * 1e6) / 1e6 }).then(() => { toast('Ponto salvo no cadastro do cliente.'); if (map.hasLayer(gClients)) loadClientMap(); }).catch(x => toast(x.message));
@@ -656,8 +660,93 @@ $('#btn-reg-clear').addEventListener('click', async () => {
 });
 function renderRegistry() {
   $('#reg-count').textContent = S.clientCount ? S.clientCount + ' clientes cadastrados' + (S.clientFailed ? ', ' + S.clientFailed + ' sem localização no mapa.' : '.') : 'Nenhum cliente cadastrado ainda.';
-  $('#client-hint').textContent = S.clientCount ? S.clientCount + ' clientes cadastrados. Digite o código ou o nome para buscar.' : 'Importe seus clientes na aba Clientes para ter sugestões ao digitar.';
+  $('#client-hint').textContent = S.clientCount ? S.clientCount + ' clientes cadastrados. Digite o código ou o nome para buscar.' : 'Cadastre ou importe seus clientes na aba Clientes para ter sugestões ao digitar.';
 }
+/* ---------------- cadastro de clientes à mão ---------------- */
+let clientList = { total: 0, clients: [] }, clLimit = 50, clSeq = 0, clSig = '', clTimer = null, editingClient = null, pickForm = false, formPt = null;
+async function loadClients() {
+  const seq = ++clSeq;
+  try { const r = await api('GET', '/api/clients/list?limit=' + clLimit + '&q=' + encodeURIComponent($('#c-q').value.trim())); if (seq === clSeq) { clientList = r; renderClients(); } } catch (e) { toast(e.message); }
+}
+/* Atualiza a lista quando o cadastro muda (importação, localização terminada, outro usuário). */
+function watchClients() {
+  const sig = [S.clientCount, S.clientFailed, S.geoPending].join();
+  if (selectedTab !== 'p-imp' || S.readOnly || sig === clSig) return;
+  clSig = sig; clearTimeout(clTimer); clTimer = setTimeout(loadClients, 300);
+}
+function geoChip(c) {
+  if (c.geoStatus === 'pendente') return h('span', { class: 'chip' }, 'Localizando…');
+  if (c.geoStatus !== 'ok') return h('span', { class: 'chip warn' }, c.geoError || 'Não localizado');
+  return c.approx ? h('span', { class: 'chip warn' }, 'Posição aproximada') : h('span', { class: 'chip ok' }, c.geoSource === 'manual' ? 'Ponto marcado no mapa' : c.geoSource === 'entrega' ? 'Confirmado nas entregas' : 'Localizado');
+}
+function renderClients() {
+  const q = $('#c-q').value.trim();
+  $('#clist').replaceChildren(...(clientList.clients.length ? clientList.clients.map(c => h('div', { class: 'crow' },
+    h('div', {}, h('div', { class: 'who' }, c.code ? h('span', { class: 'code' }, c.code) : null, c.name), h('div', { class: 'addr' }, c.address), c.phone ? h('div', { class: 'hint' }, c.phone) : null, h('div', { class: 'chips' }, geoChip(c))),
+    h('div', { class: 'cacts' },
+      h('button', { class: 'btn small', type: 'button', 'aria-label': 'Editar ' + c.name, onclick: () => openClientForm(c) }, 'Editar'),
+      c.geoStatus === 'ok' ? h('button', { class: 'btn small', type: 'button', 'aria-label': 'Ver ' + c.name + ' no mapa', onclick: () => showOnMap(c) }, 'Ver no mapa') : null,
+      h('button', { class: 'btn small', type: 'button', 'aria-label': 'Remover ' + c.name, onclick: () => removeClient(c) }, 'Remover'))))
+    : [h('div', { class: 'empty' }, q ? 'Nenhum cliente com "' + q + '".' : 'Nenhum cliente cadastrado. Use "Novo cliente" ou importe a planilha abaixo.')]));
+  const more = clientList.total - clientList.clients.length;
+  $('#c-more').hidden = more <= 0; $('#c-more').textContent = 'Mostrar mais (' + more + ')';
+}
+function showOnMap(c) { gPrev.clearLayers(); L.marker([c.lat, c.lng], { icon: pinIcon('●', '#1456d6') }).addTo(gPrev).bindTooltip(c.name); map.flyTo([c.lat, c.lng], 17, { duration: 0.6 }); $('#map').scrollIntoView({ block: 'nearest' }); }
+function removeClient(c) {
+  const n = S.deliveries.filter(d => d.clientId === c.id && isOpen(d)).length;
+  if (!confirm('Remover ' + c.name + ' do cadastro?' + (n ? ' Ele tem ' + n + ' entrega(s) aberta(s), que continuam no painel.' : ''))) return;
+  api('DELETE', '/api/clients/' + c.id).then(() => { toast('Cliente removido.'); if (editingClient && editingClient.id === c.id) closeClientForm(); loadClients(); }).catch(e => toast(e.message));
+}
+/* c: cliente para editar, ou { code, name } para um cadastro novo já começado. */
+function openClientForm(c = {}) {
+  editingClient = c.id ? c : null; formPt = null; pickForm = false; gPrev.clearLayers();
+  for (const k of ['code', 'phone', 'name', 'bairro', 'street', 'city', 'uf', 'notes']) $('#c-' + k).value = c[k] || '';
+  $('#c-cep').value = c.cep ? Clean.fmtCep(c.cep) : '';
+  const fixed = c.id && c.geoStatus === 'ok' && ['manual', 'entrega'].includes(c.geoSource);
+  $('#c-keep-f').hidden = !(c.id && c.geoStatus === 'ok'); $('#c-keep').checked = !!fixed;
+  $('#ctitle').textContent = c.id ? 'Editar ' + c.name : 'Novo cliente'; $('#c-save').textContent = c.id ? 'Salvar alterações' : 'Cadastrar cliente';
+  $('#c-pick').textContent = 'Marcar o ponto no mapa'; $('#c-pickhint').textContent = c.id ? '' : 'Opcional: sem marcar, o painel localiza pelo endereço.';
+  $('#cform').hidden = false;
+  if (c.id && c.geoStatus === 'ok') showOnMap(c);
+  $('#cform').scrollIntoView({ block: 'nearest' }); $(c.id || c.name ? '#c-street' : '#c-code').focus({ preventScroll: true });
+}
+function closeClientForm() { editingClient = null; formPt = null; pickForm = false; gPrev.clearLayers(); $('#cform').hidden = true; }
+async function editClientById(id) { selectTab('p-imp'); try { openClientForm(await api('GET', '/api/clients/' + id)); } catch (e) { toast(e.message); } }
+function showFormPoint() {
+  gPrev.clearLayers(); L.marker([formPt.lat, formPt.lng], { icon: pinIcon('●', '#1456d6') }).addTo(gPrev);
+  $('#c-pick').textContent = 'Mudar o ponto'; $('#c-pickhint').textContent = 'Ponto marcado. Salve para confirmar.';
+}
+$('#c-new').addEventListener('click', () => openClientForm());
+$('#c-cancel').addEventListener('click', closeClientForm);
+$('#c-more').addEventListener('click', () => { clLimit += 100; loadClients(); });
+$('#c-q').addEventListener('input', () => { clLimit = 50; clearTimeout(clTimer); clTimer = setTimeout(loadClients, 200); });
+$('#c-pick').addEventListener('click', () => {
+  pickForm = !pickForm;
+  $('#c-pick').textContent = pickForm ? 'Cancelar marcação' : formPt ? 'Mudar o ponto' : 'Marcar o ponto no mapa';
+  $('#c-pickhint').textContent = pickForm ? 'Clique no mapa, no local do cliente.' : '';
+  if (pickForm) $('#map').scrollIntoView({ block: 'nearest' });
+});
+/* CEP completo: preenche só o que está vazio. */
+$('#c-cep').addEventListener('input', async e => {
+  const cep = e.target.value.replace(/\D/g, ''); if (cep.length !== 8) return;
+  try {
+    const r = await api('GET', '/api/cep/' + cep);
+    if ($('#c-cep').value.replace(/\D/g, '') !== cep) return;
+    for (const [k, v] of [['street', r.street], ['bairro', r.bairro], ['city', r.city], ['uf', r.uf]]) if (v && !$('#c-' + k).value.trim()) $('#c-' + k).value = v;
+  } catch (x) { toast(x.message + ' Preencha o endereço à mão.'); }
+});
+$('#cform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const body = { keepPoint: $('#c-keep').checked && !$('#c-keep-f').hidden, ...(formPt || {}) }, b = $('#c-save');
+  for (const k of ['code', 'phone', 'name', 'bairro', 'street', 'city', 'uf', 'notes', 'cep']) body[k] = $('#c-' + k).value.trim();
+  b.disabled = true;
+  try {
+    const was = editingClient, c = was ? await api('PUT', '/api/clients/' + was.id, body) : await api('POST', '/api/clients', body);
+    toast((was ? 'Cliente atualizado.' : 'Cliente cadastrado.') + (c.geoStatus === 'pendente' ? ' Localizando o endereço…' : '') + (plan ? ' Na aba Planejar, gere a proposta de novo.' : ''));
+    closeClientForm(); if (!was) $('#c-q').value = c.code || c.name;
+    loadClients();
+  } catch (x) { toast(x.message); } finally { b.disabled = false; }
+});
 /* Relocalizar com o TomTom: só aparece com a chave cadastrada e quando há clientes para melhorar (ou uma rodada em andamento). */
 function renderReloc() {
   const card = $('#reloccard'), r = S.reloc || {}, left = S.relocLeft || 0;
@@ -942,7 +1031,7 @@ function renderPlan() {
   if (!plan) return;
   const t = plan.totals, issue = (title, rows) => h('div', { class: 'card plissue' }, h('h3', {}, title), h('ul', {}, rows.map(r => h('li', {}, r))));
   if (plan.already.length) box.append(issue(plan.already.length + ' pedidos já estão no painel e ficaram de fora', plan.already.slice(0, 30).map(a => a.number + ' · ' + a.client + ' · ' + a.boxes + ' cx · ' + (a.state === 'entregue' ? 'entregue' : 'planejado') + ' em ' + fmtDay(a.date))));
-  if (plan.pending.length) box.append(issue('Fora do plano: ' + plan.pending.length + ' clientes, ' + fmtInt(t.pendingBoxes) + ' caixas', plan.pending.map(p => [h('b', {}, p.code + ' · ' + p.client), ' · ' + p.boxes + ' cx. ' + p.reason + (p.address ? ' (' + p.address + ')' : '')])));
+  if (plan.pending.length) box.append(issue('Fora do plano: ' + plan.pending.length + ' clientes, ' + fmtInt(t.pendingBoxes) + ' caixas', plan.pending.map(p => [h('b', {}, p.code + ' · ' + p.client), ' · ' + p.boxes + ' cx. ' + p.reason + (p.address ? ' (' + p.address + ')' : ''), ' ', p.missing ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { selectTab('p-imp'); openClientForm({ code: p.code, name: p.client }); } }, 'Cadastrar este cliente') : p.clientId ? h('button', { class: 'linkbtn', type: 'button', onclick: () => editClientById(p.clientId) }, 'Corrigir o cadastro') : null])));
   if (plan.warnings.length) box.append(issue('Confira', plan.warnings));
   if (plan.left.length) box.append(h('div', { class: 'card plissue' }, h('h3', {}, 'Sem carga nesta semana: ' + fmtInt(plan.left.reduce((s, i) => s + i.boxes, 0)) + ' caixas'), plan.left.map(it => h('div', { class: 'plrow' }, h('div', {}, planName(it), planMoveSelect(it, null)), h('b', {}, it.boxes + ' cx')))));
   if (!plan.loads.length) { box.append(h('div', { class: 'empty' }, 'Nenhuma carga para planejar com estes pedidos.')); return; }
@@ -1067,7 +1156,7 @@ function clientPopup(c) {
     c.notes ? h('div', { class: 'hint' }, 'Obs.: ' + c.notes) : null,
     c.approx ? h('div', { class: 'hint warn' }, 'Posição aproximada (número não encontrado no mapa). Confira e corrija se precisar.') : null,
     c.geoSource === 'entrega' ? h('div', { class: 'hint' }, '✓ Posição confirmada pelo GPS do motorista nas entregas.') : c.geoSource === 'manual' ? h('div', { class: 'hint' }, '✓ Ponto marcado no mapa.') : null,
-    h('div', { class: 'inline edit' }, add, h('button', { class: 'btn small', type: 'button', onclick: () => { pickClientId = c.id; map.closePopup(); toast('Clique no mapa, no local exato de ' + c.name + '. Use o zoom para ficar preciso.'); } }, 'Corrigir posição')));
+    h('div', { class: 'inline edit' }, add, h('button', { class: 'btn small', type: 'button', onclick: () => { pickClientId = c.id; map.closePopup(); toast('Clique no mapa, no local exato de ' + c.name + '. Use o zoom para ficar preciso.'); } }, 'Corrigir posição'), h('button', { class: 'btn small', type: 'button', onclick: () => { map.closePopup(); editClientById(c.id); } }, 'Editar cadastro')));
 }
 function drawClients(fit) {
   if (!cmData) return;
@@ -1162,12 +1251,14 @@ function selectTab(p) {
   if (prev === 'p-cmap' && p !== 'p-cmap') showClientLayer(false);
   if (p === 'p-plan') renderPlanForm();
   if (p === 'p-users') loadUsers();
+  if (p === 'p-imp' && prev !== 'p-imp') { clSig = ''; watchClients(); }
+  if (prev === 'p-imp' && p !== 'p-imp') closeClientForm();
   if (p === 'p-week') { if (!wkStart) wkStart = monday(opDay); renderWeek(); }
   if (p === 'p-res') { if (!resRange) setRange('week'); else loadReport(); }
 }
 TABS.forEach(([t, p]) => $('#' + t).addEventListener('click', () => selectTab(p)));
 function render() {
-  renderKpis(); renderSummary(); renderMap(); renderList(); renderFleet(); renderSettings(); renderRegistry(); renderReloc(); renderGeoProgress(); checkFailed(); renderVehSelect(); renderLate();
+  renderKpis(); renderSummary(); renderMap(); renderList(); renderFleet(); renderSettings(); renderRegistry(); watchClients(); renderReloc(); renderGeoProgress(); checkFailed(); renderVehSelect(); renderLate();
   renderWeek();
   if (selectedTab === 'p-res') { clearTimeout(resTimer); resTimer = setTimeout(loadReport, 800); }
 }

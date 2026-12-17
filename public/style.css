@@ -233,3 +233,11 @@ body.readonly .edit{display:none!important}
 /* satélite: foto mais viva; os nomes vêm escuros da TomTom, então são invertidos para branco com contorno preto */
 .sat-img{filter:contrast(1.08) saturate(1.1) brightness(1.06)}
 .sat-names{filter:invert(1) hue-rotate(180deg) brightness(2.2) contrast(1.2) drop-shadow(0 0 1px #000) drop-shadow(0 0 2px #000)}
+
+/* cadastro de clientes */
+.cardhead{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.cardhead h3{margin:0}
+.cityuf{display:grid;grid-template-columns:minmax(0,1fr) 72px;gap:10px}
+#c-uf{text-transform:uppercase}
+.crow{display:grid;gap:8px;padding:12px 0;border-top:1px solid var(--line)}
+.cacts{display:flex;flex-wrap:wrap;gap:6px}

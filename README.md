@@ -117,6 +117,14 @@ Na aba **Frota**, cadastre quantos depósitos precisar (nome e endereço, ou "Ma
 
 Os dados da versão anterior continuam valendo: o depósito único vira o depósito principal.
 
+## Cadastrar e editar clientes
+Na aba **Clientes**, use **Novo cliente** ou **Editar** na lista (com busca por código, nome ou endereço). O CEP preenche rua, bairro, cidade e UF; o painel localiza o endereço sozinho, ou você marca o ponto no mapa.
+- O **código** deve ser o mesmo do ERP: é por ele que o relatório de pedidos encontra o cliente. Dois clientes não podem ter o mesmo código.
+- Ao mudar o endereço, as entregas abertas do cliente vão para o novo local e a rota é refeita. As concluídas não mudam.
+- Ponto marcado à mão ou confirmado nas entregas fica como está, a menos que você desmarque "Manter o ponto atual".
+- Reimportar a planilha **não desfaz** o que foi editado aqui, a não ser que o endereço tenha mudado na planilha.
+- Na aba **Planejar**, quem ficou fora do plano tem o atalho "Cadastrar este cliente" ou "Corrigir o cadastro".
+
 ## Clientes e planilha
 Na aba **Clientes**, escolha o arquivo. O sistema reconhece sozinho as colunas Código, Cliente, Endereço, Bairro e CEP (e Cidade, UF, Telefone e Observação, se existirem), ignora colunas vazias e mostra como cada cliente vai ficar antes de importar. Só essas informações entram no sistema.
 

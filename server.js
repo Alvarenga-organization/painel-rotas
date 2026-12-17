@@ -1226,6 +1226,42 @@ async function runReloc() {
     }
   } finally { reloc.running = false; reloc.finishedAt = Date.now(); changed(); }
 }
+/* Cadastro feito à mão no painel: cria (c = null) ou altera um cliente. */
+const streetText = c => c.raw || [c.street, c.number].filter(Boolean).join(', ');
+const clientView = c => ({ id: c.id, code: c.code || '', name: c.name, street: streetText(c), bairro: c.bairro || '', cep: c.cep || '', city: c.city || '', uf: c.uf || '', phone: c.phone || '', notes: c.notes || '', address: c.address || '',
+  lat: c.lat, lng: c.lng, approx: !!c.approx, geoStatus: c.geoStatus, geoError: c.geoError || '', geoSource: c.geoSource || '' });
+function saveClient(b, c) {
+  const name = str(b.name, 160), code = str(b.code, 40), cep = str(b.cep, 12), uf = str(b.uf, 2).toUpperCase(), lat = num(b.lat), lng = num(b.lng), pin = validLat(lat) && validLng(lng);
+  if (!name) throw new HttpError(400, 'Informe o nome do cliente.');
+  if (cep && cep.replace(/\D/g, '').length !== 8) throw new HttpError(400, 'O CEP precisa ter 8 números.');
+  if (uf && !Clean.UF_NAMES[uf]) throw new HttpError(400, 'Estado inválido. Use a sigla, como SP.');
+  const twin = code && db.clients.find(x => x !== c && norm(x.code) === norm(code));
+  if (twin) throw new HttpError(409, 'O código ' + code + ' já é de ' + twin.name + '.');
+  const f = clientFields({ code, client: name, street: b.street, bairro: b.bairro, cep, city: b.city, uf, notes: b.notes, phone: b.phone });
+  f.name = name;
+  if (!clientUsable(f) && !pin) throw new HttpError(400, 'Informe a rua e o número, um CEP completo ou marque o ponto no mapa.');
+  f.address = Clean.fmtAddress(f) || 'Ponto marcado no mapa';
+  const isNew = !c, old = c ? { ...c } : null;
+  const moved = isNew || streetText(c) !== f.raw || ['bairro', 'cep', 'city', 'uf'].some(k => (c[k] || '') !== f[k]);
+  if (isNew) { c = { id: uid(), createdAt: Date.now() }; db.clients.push(c); }
+  /* A planilha só volta a valer se o endereço DELA mudar: reimportar não desfaz a correção feita aqui. */
+  const importSig = isNew ? '' : c.importSig !== undefined ? c.importSig : c.sig || '';
+  Object.assign(c, f, { sig: clientSig(f), importSig, edited: true });
+  const relocate = !pin && moved && !(b.keepPoint === true && old && old.geoStatus === 'ok');
+  if (pin) Object.assign(c, { lat, lng, label: 'Ponto marcado no mapa', approx: false, geoStatus: 'ok', geoError: '', geoSource: 'manual', geoTries: 0 });
+  else if (relocate) Object.assign(c, { lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '', ttChecked: false, geoTries: 0, fixes: [] });
+  /* Entregas ainda abertas acompanham o cadastro; as concluídas são histórico. */
+  for (const d of db.deliveries) {
+    if (d.clientId !== c.id || !isOpen(d)) continue;
+    Object.assign(d, { client: c.name, code: c.code || '', address: c.address });
+    if (old && (d.notes || '') === (old.notes || '')) d.notes = c.notes;
+    if (relocate) { Object.assign(d, { lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '' }); if (d.vehicleId) scheduleRoute(d.vehicleId, d.date); }
+  }
+  if (pin) moveClientDeliveries(c);
+  if (relocate) enqueueClientGeo(c.id);
+  changed();
+  return c;
+}
 function searchClients(qRaw, limit = 8) {
   const q = norm(qRaw);
   if (!q) return [];
@@ -1303,10 +1339,10 @@ async function planWeek(b) {
   const units = [];
   for (const g of groups.values()) {
     const c = byCode.get(norm(g.code)), out = { code: g.code, client: g.client, boxes: g.boxes, orders: g.orders };
-    if (!c) { pending.push({ ...out, reason: 'Cliente não está no cadastro do painel. Importe a planilha de clientes de novo.' }); continue; }
-    if (c.geoStatus !== 'ok' || !validLat(num(c.lat)) || !validLng(num(c.lng))) { pending.push({ ...out, address: c.address, reason: 'Endereço ainda não localizado no mapa.' }); continue; }
+    if (!c) { pending.push({ ...out, missing: true, reason: 'Cliente não está no cadastro do painel.' }); continue; }
+    if (c.geoStatus !== 'ok' || !validLat(num(c.lat)) || !validLng(num(c.lng))) { pending.push({ ...out, clientId: c.id, address: c.address, reason: 'Endereço ainda não localizado no mapa.' }); continue; }
     const far = hav(depot, c);
-    if (far > maxKm) { pending.push({ ...out, address: c.address, reason: 'Fora do alcance das vans: ' + Math.round(far) + ' km em linha reta do depósito. Confira o endereço.' }); continue; }
+    if (far > maxKm) { pending.push({ ...out, clientId: c.id, address: c.address, reason: 'Fora do alcance das vans: ' + Math.round(far) + ' km em linha reta do depósito. Confira o endereço.' }); continue; }
     const words = nameWords(c.name);
     if (words.length && nameWords(g.client).length && !nameWords(g.client).some(w => words.includes(w))) warnings.push('Código ' + g.code + ': no relatório é "' + g.client + '" e no cadastro do painel é "' + c.name + '". Confira se é o mesmo cliente.');
     /* Pedido maior que a van: divide em cargas cheias e o resto. */
@@ -1666,9 +1702,12 @@ async function adminApi(req, res, url, p, ses) {
       f.address = Clean.fmtAddress(f); f.sig = clientSig(f);
       let c = (f.code && byCode.get(norm(f.code))) || byKey.get(norm(f.name) + '|' + f.sig);
       if (c) {
-        const same = c.sig === f.sig;
-        Object.assign(c, { code: f.code || c.code, name: f.name, notes: f.notes, phone: f.phone || c.phone || '' });
-        if (!same) Object.assign(c, f, { lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '', ttChecked: false });
+        /* Cliente alterado ou criado no painel: mantém o que foi feito à mão enquanto o endereço da planilha for o mesmo. */
+        if (c.edited && c.importSig === '') c.importSig = f.sig;
+        const same = (c.edited ? c.importSig : c.sig) === f.sig;
+        if (c.edited && same) Object.assign(c, { code: c.code || f.code, phone: c.phone || f.phone });
+        else Object.assign(c, { code: f.code || c.code, name: f.name, notes: f.notes, phone: f.phone || c.phone || '' });
+        if (!same) Object.assign(c, f, { edited: false, importSig: undefined, lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '', ttChecked: false });
         updated++;
       } else {
         c = { id: uid(), ...f, lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '', ttChecked: false, createdAt: now + i };
@@ -1688,9 +1727,22 @@ async function adminApi(req, res, url, p, ses) {
     const list = db.clients.filter(c => c.geoStatus === 'falhou');
     return json(res, 200, { total: list.length, clients: list.slice(0, 100).map(c => ({ id: c.id, code: c.code, name: c.name, address: c.address, street: c.raw || '', bairro: c.bairro, cep: c.cep, error: c.geoError })) });
   }
+  if (p === '/api/clients/list' && m === 'GET') {
+    const q = str(url.searchParams.get('q') || '', 80), limit = Math.min(500, Math.max(1, num(url.searchParams.get('limit')) || 50));
+    const all = q ? searchClients(q, Infinity) : db.clients.slice().sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    return json(res, 200, { total: all.length, clients: all.slice(0, limit).map(clientView) });
+  }
+  if ((mm = p.match(/^\/api\/cep\/(\d{8})$/)) && m === 'GET') {
+    const i = await lookupCep(mm[1]);
+    if (!i) throw new HttpError(404, i === null ? 'CEP não encontrado.' : 'Serviço de CEP indisponível agora.');
+    return json(res, 200, { street: i.street, bairro: i.bairro, city: i.city, uf: i.uf });
+  }
+  if (p === '/api/clients' && m === 'POST') return json(res, 201, clientView(saveClient(await readBody(req, 5000), null)));
   if ((mm = p.match(/^\/api\/clients\/([a-f0-9]+)$/))) {
     const c = db.clients.find(x => x.id === mm[1]);
     if (!c) throw new HttpError(404, 'Cliente não encontrado.');
+    if (m === 'GET') return json(res, 200, clientView(c));
+    if (m === 'PUT') return json(res, 200, clientView(saveClient(await readBody(req, 5000), c)));
     if (m === 'DELETE') { db.clients = db.clients.filter(x => x.id !== c.id); changed(); return json(res, 200, { ok: true }); }
     if (m === 'PATCH') {
       const b = await readBody(req, 5000), lat = num(b.lat), lng = num(b.lng);
@@ -1698,8 +1750,9 @@ async function adminApi(req, res, url, p, ses) {
       else if (b.street !== undefined || b.bairro !== undefined || b.cep !== undefined) {
         const f = clientFields({ code: c.code, client: c.name, street: b.street !== undefined ? b.street : c.raw, bairro: b.bairro !== undefined ? b.bairro : c.bairro, cep: b.cep !== undefined ? b.cep : c.cep, city: c.city, uf: c.uf, notes: c.notes, phone: c.phone });
         if (!clientUsable(f)) throw new HttpError(400, 'Informe a rua e o número ou um CEP completo.');
+        const sheetSig = c.sig || '';
         f.address = Clean.fmtAddress(f); f.sig = clientSig(f);
-        Object.assign(c, f, { lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '', ttChecked: false });
+        Object.assign(c, f, { edited: true, importSig: c.importSig !== undefined ? c.importSig : sheetSig, lat: null, lng: null, label: '', approx: false, geoStatus: 'pendente', geoError: '', geoSource: '', ttChecked: false });
         enqueueClientGeo(c.id);
       } else if (b.retry === true) { Object.assign(c, { geoStatus: 'pendente', geoError: '' }); enqueueClientGeo(c.id); }
       else throw new HttpError(400, 'Nada para alterar.');
