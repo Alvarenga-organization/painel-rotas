@@ -106,8 +106,15 @@ table.pv td:first-child{font-weight:600;width:34%}
 .pin.alta{box-shadow:0 0 0 3px #d4351c,0 1px 4px rgba(0,0,0,.4)}
 .pin.done{opacity:.5}
 .pin.deposito{border-radius:6px;background:#12202b;font-size:13px}
-.vmark{background:var(--c);color:#fff;border:2px solid #fff;border-radius:7px;font:600 11px var(--f-mono);padding:3px 6px;white-space:nowrap;box-shadow:0 1px 5px rgba(0,0,0,.5);transform:translate(-50%,-50%);width:max-content}
-.vmark.stale{opacity:.55}
+.vpin{position:relative;width:40px;height:52px}
+.vpin svg{display:block;width:40px;height:52px;overflow:visible;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}
+.vpin-b{stroke:#fff;stroke-width:1.5}
+.vpin-n{position:absolute;left:50%;top:53px;transform:translateX(-50%);background:var(--c);color:#fff;border:1.5px solid #fff;border-radius:6px;font:600 11px var(--f-mono);padding:1px 6px;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+.vpin.stale{opacity:.75}
+.vleg{display:flex;flex-wrap:wrap;gap:2px 12px;max-width:calc(100vw - 60px);background:rgba(255,255,255,.93);color:#12202b;font:500 11px/1.5 var(--f-body);padding:4px 9px;border-radius:7px;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+.vleg span{display:inline-flex;align-items:center;gap:5px}
+.vleg i{width:10px;height:10px;border-radius:50%}
+.vleg .own{background:linear-gradient(90deg,#1456d6 33%,#d9570b 33% 66%,#8a3fd1 66%)}
 @media (prefers-reduced-motion:reduce){#toast{transition:none}}
 
 .ac{position:relative}

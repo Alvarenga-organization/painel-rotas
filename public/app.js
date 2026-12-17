@@ -46,7 +46,8 @@ function statusChip(d) {
   if (d.status === 'em_andamento') return h('span', { class: 'chip next' }, '▶ Em andamento');
   return null;
 }
-const COLORS = ['#1456d6', '#d9570b', '#128a4f', '#8a3fd1', '#0b8aa6', '#c2185b', '#7a6a00', '#455a64'];
+/* Cor própria de cada veículo. Vermelho, verde e amarelo ficam de fora: são reservados para a situação. */
+const COLORS = ['#1456d6', '#d9570b', '#8a3fd1', '#0b8aa6', '#c04fa8', '#7a4a2a', '#3a4a9c', '#455a64'];
 const colorOf = id => { const i = S.vehicles.findIndex(v => v.id === id); return i < 0 ? '#7b8a96' : COLORS[i % COLORS.length]; };
 const STALE_MS = 120000, TRK_STALE_MS = 600000;
 /* Situação do sinal do veículo: { txt, cls, stale }. Estacionado, o rastreador quase não envia posição: isso não é falta de sinal. */
@@ -56,8 +57,17 @@ function signalOf(v) {
   if (!t) { const stale = age > STALE_MS; return { txt: 'Celular: ' + (stale ? 'sem sinal ' : 'sinal ') + ago(v.updatedAt), cls: stale ? 'warn' : 'ok', stale }; }
   const off = t.speed === 0 && t.ignition !== true;
   if (Date.now() - t.seen > 15 * 60000 || age > (off ? 24 * 3600000 : TRK_STALE_MS)) return { txt: 'Rastreador sem sinal ' + ago(v.updatedAt), cls: 'warn', stale: true };
-  return { txt: (t.speed > 0 ? 'Andando a ' + t.speed + ' km/h' : t.ignition ? 'Parado, ignição ligada' : 'Estacionado') + ' · posição de ' + (age < 60000 ? 'agora' : ago(v.updatedAt)), cls: t.speed > 0 ? 'ok' : '', stale: false };
+  const st = t.speed > 0 ? 'andando' : t.ignition === false ? 'desligado' : 'parado';
+  return { txt: { andando: 'Andando a ' + t.speed + ' km/h', desligado: 'Desligado', parado: t.ignition ? 'Parado, ligado' : 'Parado' }[st] + ' · posição de ' + (age < 60000 ? 'agora' : ago(v.updatedAt)), cls: { andando: 'next', desligado: 'alta', parado: 'warn' }[st], stale: false, st };
 }
+/* Cor do marcador: andando = cor do veículo, parado ligado = amarelo, desligado = vermelho, sem sinal = cinza. */
+const ST_COLORS = { parado: '#f2c200', desligado: '#d92d20' }, NO_SIGNAL = '#7b8a96';
+const markColor = (v, sig) => (sig.stale ? NO_SIGNAL : ST_COLORS[sig.st] || colorOf(v.id));
+const KIND_SVG = {
+  van: '<path d="M2 7.5A1.5 1.5 0 0 1 3.5 6H15c1.2 0 2.2.5 2.9 1.5l2.6 3.7 1.4.8c.7.4 1.1 1 1.1 1.8V17h-2.1a2.6 2.6 0 0 0-5.2 0H9.3a2.6 2.6 0 0 0-5.2 0H2zM14 8v3.5h4.3l-1.9-2.8A1.6 1.6 0 0 0 15 8zM8.5 8v3.5h4V8zM4 8v3.5h3V8z" fill-rule="evenodd"/><circle cx="6.7" cy="17.2" r="1.8"/><circle cx="18.3" cy="17.2" r="1.8"/>',
+  caminhao: '<path d="M1 5.5A1 1 0 0 1 2 4.500h11.500a1 1 0 0 1 1 1V17H8.800a2.600 2.600 0 0 0-5.200 0H1zM15.700 8h3.400c.5 0 1 .25 1.300.7l2.200 3.300c.25.35.4.8.4 1.200V17h-1.900a2.600 2.600 0 0 0-5.100-.6h-.3zM17.200 9.500v3h4.100l-1.900-3z" fill-rule="evenodd"/><circle cx="6.200" cy="17.200" r="1.800"/><circle cx="18.600" cy="17.200" r="1.800"/>'
+};
+const kindIcon = v => KIND_SVG[v.kind] || KIND_SVG.van;
 
 /* ---------------- depósitos ---------------- */
 /* O primeiro é o principal. A carga de um veículo num dia sai do depósito escolhido para o dia, senão do padrão do veículo. */
@@ -74,6 +84,11 @@ const gRoutes = L.layerGroup().addTo(map), gDel = L.layerGroup().addTo(map), gPr
 const depotMarkers = new Map(); let fitted = false, lastDelKey = '', lastVehIds = '';
 const delMarkers = new Map(), vehMarkers = new Map();
 const pinIcon = (txt, color, cls) => L.divIcon({ className: '', html: '<div class="pin ' + (cls || '') + '" style="--c:' + esc(color) + '">' + esc(txt) + '</div>', iconSize: [26, 26], iconAnchor: [13, 13] });
+
+/* Legenda das cores dos veículos */
+const legend = L.control({ position: 'bottomleft' });
+legend.onAdd = () => h('div', { class: 'vleg' }, h('span', {}, h('i', { class: 'own' }), 'Andando (cor do veículo)'), ...[['Parado', ST_COLORS.parado], ['Desligado', ST_COLORS.desligado], ['Sem sinal', NO_SIGNAL]].map(([t, c]) => h('span', {}, h('i', { style: 'background:' + c }), t)));
+legend.addTo(map);
 
 function fitAll() {
   const pts = [];
@@ -132,7 +147,10 @@ function updateVehicleMarkers() {
     if (v.lat == null || v.lng == null) continue;
     present.add(v.id);
     const sig = signalOf(v), stale = sig.stale, speed = !stale && v.posSource === 'rastreador' && v.tracker.speed > 0 ? ' · ' + v.tracker.speed + ' km/h' : '';
-    const icon = L.divIcon({ className: '', html: '<div class="vmark' + (stale ? ' stale' : '') + '" style="--c:' + esc(colorOf(v.id)) + '">' + esc(v.name + speed) + '</div>', iconSize: [0, 0] });
+    /* O nome embaixo tem sempre a cor do veículo: com dois vermelhos, ainda dá para saber quem é quem. */
+    const icon = L.divIcon({ className: '', iconSize: [40, 52], iconAnchor: [20, 50], tooltipAnchor: [16, -30], html: '<div class="vpin' + (stale ? ' stale' : '') + '">' +
+      '<svg viewBox="0 0 40 52" aria-hidden="true"><path class="vpin-b" style="fill:' + esc(markColor(v, sig)) + '" d="M20 50.500C16 40 2 32 2 19a18 18 0 0 1 36 0c0 13-14 21-18 31.500z"/><circle cx="20" cy="19" r="13.500" fill="#fff"/><g transform="translate(9.200 8) scale(.9)" fill="#111">' + kindIcon(v) + '</g></svg>' +
+      '<span class="vpin-n" style="--c:' + esc(colorOf(v.id)) + '">' + esc(v.name + speed) + '</span></div>' });
     let m = vehMarkers.get(v.id);
     if (!m) { m = L.marker([v.lat, v.lng], { icon, zIndexOffset: 1000 }).addTo(gVeh); vehMarkers.set(v.id, m); }
     else { m.setLatLng([v.lat, v.lng]); m.setIcon(icon); }
@@ -376,7 +394,7 @@ function renderFleet() {
   }
 }
 function startEditVehicle(v) {
-  editingVehicle = v; $('#v-name').value = v.name; $('#v-plate').value = v.plate || ''; $('#v-driver').value = v.driver || '';
+  editingVehicle = v; $('#v-name').value = v.name; $('#v-plate').value = v.plate || ''; $('#v-driver').value = v.driver || ''; $('#v-kind').value = v.kind || 'van';
   renderVehDepotSelect(); $('#v-depot').value = depotById(v.depotId) ? v.depotId : '';
   $('#vtitle').textContent = 'Editar veículo'; $('#btn-vsave').textContent = 'Salvar alterações'; $('#btn-vcancel').hidden = false; $('#v-name').focus();
   $('#vform').scrollIntoView({ block: 'nearest' });
@@ -385,7 +403,7 @@ function resetVehicleForm() { editingVehicle = null; $('#vform').reset(); $('#v-
 $('#btn-vcancel').addEventListener('click', resetVehicleForm);
 $('#vform').addEventListener('submit', async e => {
   e.preventDefault();
-  const body = { name: $('#v-name').value.trim(), plate: $('#v-plate').value.trim(), driver: $('#v-driver').value.trim(), depotId: $('#v-depot').value };
+  const body = { name: $('#v-name').value.trim(), plate: $('#v-plate').value.trim(), driver: $('#v-driver').value.trim(), kind: $('#v-kind').value, depotId: $('#v-depot').value };
   if (!body.name) return toast('Informe o nome do veículo.');
   try {
     if (editingVehicle) await api('PATCH', '/api/vehicles/' + editingVehicle.id, body); else await api('POST', '/api/vehicles', body);

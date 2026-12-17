@@ -82,6 +82,7 @@ Com banco, as alterações são gravadas no máximo a cada 4 segundos (`SAVE_EVE
 Cadastre o token na variável `A3_TOKEN` e reinicie o app. A cada 30 segundos o servidor consulta a A3 e liga cada posição ao veículo de **mesma placa** (com ou sem traço). Placas que não estão na Frota são ignoradas.
 
 - **Mapa e aba Frota:** mostram onde está cada veículo, a velocidade, se está estacionado e de quando é a posição. Um aviso aparece se a A3 não responder, recusar o token ou não tiver a placa.
+- **Ícone e cor no mapa:** van ou caminhão, conforme o **Tipo** no cadastro do veículo. Andando, o pino tem a cor do veículo; parado com a ignição ligada, amarelo; desligado, vermelho; sem sinal, cinza. O nome embaixo do pino e a rota mantêm sempre a cor do veículo. Vermelho, verde e amarelo nunca são cor de veículo.
 - **Rastreador ou celular:** com o rastreador funcionando, é ele que vale. Se ficar mais de 15 minutos sem sinal com o veículo andando (ou a A3 fora do ar por esse tempo), vale a posição mais recente, inclusive a do celular.
 - **Ponto de partida da rota:** a rota sai do depósito até o veículo deixar o depósito no dia ou ter alguma entrega iniciada ou registrada. Assim, um carro parado em casa de manhã não muda a rota.
 - **"Entreguei":** para aprender a posição do cliente, usa o celular, se estiver compartilhando; senão, o rastreador, só com o veículo parado e posição de até 3 minutos.

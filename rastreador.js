@@ -23,8 +23,8 @@ function parseDate(s) {
 /* true = ligada, false = desligada, null = não informado */
 function parseIgnition(v) {
   const s = plain(v);
-  if (/^(1|true|on|sim|s|ligad[ao])$/.test(s)) return true;
-  if (/^(0|false|off|nao|n|desligad[ao])$/.test(s)) return false;
+  if (/^(0|false|off|nao|n)$|desligad/.test(s)) return false;
+  if (/^(1|true|on|sim|s)$|ligad/.test(s)) return true;
   return null;
 }
 /* A lista pode vir direta ou dentro de um objeto ({ dados: [...] }). */
