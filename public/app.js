@@ -81,7 +81,39 @@ const depotPinTxt = dp => (manyDepots() ? 'D' + (S.depots.indexOf(dp) + 1) : 'D'
 
 /* ---------------- mapa ---------------- */
 const map = L.map('map').setView([-15.78, -47.93], 4);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap', referrerPolicy: 'origin' }).addTo(map);
+const streetLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap', referrerPolicy: 'origin' }).addTo(map);
+/* Satélite: imagem + nomes das ruas por cima. O botão só aparece se o servidor tiver a chave. */
+const satLayer = L.tileLayer('/tiles/sat/{z}/{x}/{y}', { maxZoom: 19, attribution: 'Imagens © TomTom' }), namesLayer = L.tileLayer('/tiles/nomes/{z}/{x}/{y}', { maxZoom: 19 });
+let satShown = false, satFailed = 0, satLoaded = 0;
+function showSatellite(on, keep = true) {
+  if (on !== satShown) {
+    satShown = on; satFailed = 0; satLoaded = 0;
+    if (on) { map.removeLayer(streetLayer); satLayer.addTo(map); namesLayer.addTo(map); } else { map.removeLayer(satLayer); map.removeLayer(namesLayer); streetLayer.addTo(map); }
+  }
+  if (keep) try { localStorage.setItem('satelite', on ? '1' : ''); } catch (e) { /* sem armazenamento: só não lembra */ }
+  baseCtl.refresh();
+}
+satLayer.on('tileload', () => { satLoaded++; });
+/* Nenhuma imagem carregou (chave recusada, limite do dia...): explica e volta para o mapa. */
+satLayer.on('tileerror', async e => {
+  if (++satFailed !== 3 || satLoaded) return;
+  let msg = 'Satélite indisponível agora.';
+  try { const r = await fetch(e.tile.src); if (r.ok) return; msg = (await r.json()).error || msg; } catch (x) { /* sem conexão */ }
+  if (satShown && !satLoaded) { showSatellite(false, false); toast(msg); }
+});
+const baseCtl = L.control({ position: 'topright' });
+baseCtl.onAdd = () => {
+  const btn = (txt, on) => h('button', { type: 'button', onclick: () => showSatellite(on) }, txt);
+  baseCtl.box = h('div', { class: 'basectl', role: 'group', 'aria-label': 'Tipo de mapa', hidden: true }, btn('Mapa', false), btn('Satélite', true));
+  L.DomEvent.disableClickPropagation(baseCtl.box);
+  return baseCtl.box;
+};
+baseCtl.refresh = () => {
+  const box = baseCtl.box, on = !!(S && S.satellite);
+  if (on && box.hidden) { box.hidden = false; let was = ''; try { was = localStorage.getItem('satelite'); } catch (e) { /* sem armazenamento */ } if (was) return showSatellite(true, false); }
+  [...box.children].forEach((b, i) => b.setAttribute('aria-pressed', String(satShown === !!i)));
+};
+baseCtl.addTo(map);
 const gRoutes = L.layerGroup().addTo(map), gDel = L.layerGroup().addTo(map), gPrev = L.layerGroup().addTo(map), gVeh = L.layerGroup().addTo(map);
 const depotMarkers = new Map(); let fitted = false, lastDelKey = '', lastVehIds = '';
 const delMarkers = new Map(), vehMarkers = new Map();
@@ -212,7 +244,7 @@ function deliveryRow(d, vc) {
       d.failNote || d.doneNote ? h('div', { class: 'hint' }, 'Motorista: ' + (d.failNote || d.doneNote)) : null),
     h('div', { class: 'right' },
       open && d.etaMin != null ? 'em ' + fmtMin(d.etaMin) : null,
-      h('div', { class: 'mini' },
+      h('div', { class: 'mini edit' },
         failed ? h('button', { type: 'button', title: 'Tentar localizar de novo', 'aria-label': 'Tentar localizar de novo', onclick: e => { e.stopPropagation(); api('PATCH', '/api/deliveries/' + d.id, { retry: true }).catch(x => toast(x.message)); } }, '↻') : null,
         open ? h('button', { type: 'button', title: 'Editar', 'aria-label': 'Editar entrega de ' + d.client, onclick: e => { e.stopPropagation(); startEdit(d); } }, '✎') : null,
         h('button', { type: 'button', title: 'Remover', 'aria-label': 'Remover entrega de ' + d.client, onclick: e => { e.stopPropagation(); if (confirm(delMsg)) api('DELETE', '/api/deliveries/' + d.id).catch(x => toast(x.message)); } }, '×'))));
@@ -235,7 +267,7 @@ function renderList() {
   const box = $('#dlist'); box.replaceChildren();
   const all = dayDels();
   $('#dayend').hidden = !all.length;
-  if (!all.length) { box.append(h('div', { class: 'empty' }, 'Nenhuma entrega planejada para ' + dayLabel(opDay) + '. Adicione uma entrega acima, distribua entregas na aba Semana ou importe a planilha na aba Clientes.')); return; }
+  if (!all.length) { box.append(h('div', { class: 'empty' }, 'Nenhuma entrega planejada para ' + dayLabel(opDay) + '.' + (S.readOnly ? '' : ' Adicione uma entrega acima, distribua entregas na aba Semana ou importe a planilha na aba Clientes.'))); return; }
   for (const v of S.vehicles) {
     const ds = all.filter(d => d.vehicleId === v.id).sort((a, b) => a.order - b.order);
     if (!ds.length) continue;
@@ -396,13 +428,13 @@ function renderFleet() {
       v.posSource === 'rastreador' && v.tracker.address ? h('p', { class: 'hint' }, 'Posição: ' + v.tracker.address) : null,
       manyDepots() ? h('p', { class: 'hint' }, 'Depósito padrão: ' + (defaultDepot(v) ? defaultDepot(v).name : '–') + (depotOfLoad(v.id, opDay) !== defaultDepot(v) && depotOfLoad(v.id, opDay) ? ' · em ' + dayLabel(opDay) + ' sai de ' + depotOfLoad(v.id, opDay).name : '')) : null,
       h('p', { class: 'hint' }, (all.length ? all.filter(d => d.status === 'entregue').length + '/' + all.length + ' entregues em ' + dayLabel(opDay) + (r && pend ? ' · ' + fmtKm(r.distanceM / 1000) + ' · ' + fmtMin(r.durationS / 60) : '') : 'Sem entregas em ' + dayLabel(opDay))),
-      h('div', { class: 'field' }, h('label', {}, 'Página do motorista (ele entra com o próprio login)'),
+      S.readOnly ? null : h('div', { class: 'field' }, h('label', {}, 'Página do motorista (ele entra com o próprio login)'),
         h('div', { class: 'linkbox' }, input, h('button', { class: 'btn small', type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(link); toast('Link copiado.'); } catch (e) { input.select(); toast('Selecionei o link. Use copiar do celular.'); } } }, 'Copiar'))),
       h('div', { class: 'inline wrap' },
         v.lat != null ? h('button', { class: 'btn small', type: 'button', onclick: () => { map.flyTo([v.lat, v.lng], 16, { duration: 0.6 }); $('#map').scrollIntoView({ block: 'nearest' }); } }, 'Ver no mapa') : null,
-        h('button', { class: 'btn small', type: 'button', onclick: () => startEditVehicle(v) }, 'Editar'),
-        h('button', { class: 'btn small', type: 'button', onclick: () => api('PATCH', '/api/vehicles/' + v.id, { active: !v.active }).catch(e => toast(e.message)) }, v.active ? 'Tirar de serviço' : 'Colocar em serviço'),
-        h('button', { class: 'btn small', type: 'button', onclick: () => { if (confirm('Remover o veículo ' + v.name + '? As entregas pendentes dele ficam sem rota.')) api('DELETE', '/api/vehicles/' + v.id).catch(e => toast(e.message)); } }, 'Remover'))));
+        h('button', { class: 'btn small edit', type: 'button', onclick: () => startEditVehicle(v) }, 'Editar'),
+        h('button', { class: 'btn small edit', type: 'button', onclick: () => api('PATCH', '/api/vehicles/' + v.id, { active: !v.active }).catch(e => toast(e.message)) }, v.active ? 'Tirar de serviço' : 'Colocar em serviço'),
+        h('button', { class: 'btn small edit', type: 'button', onclick: () => { if (confirm('Remover o veículo ' + v.name + '? As entregas pendentes dele ficam sem rota.')) api('DELETE', '/api/vehicles/' + v.id).catch(e => toast(e.message)); } }, 'Remover'))));
   }
 }
 function startEditVehicle(v) {
@@ -460,7 +492,7 @@ function renderSettings() {
     settingsInit = true;
     $('#s-suffix').value = (S.settings && S.settings.suffix) || '';
     resetDepotForm();
-    if (!S.depots.length) { document.querySelector('#t-veh').click(); }
+    if (!S.depots.length && !S.readOnly) { document.querySelector('#t-veh').click(); }
   }
   if (editingDepot && !depotById(editingDepot.id)) resetDepotForm();
   renderDepots(); renderVehDepotSelect(); renderLoads();
@@ -474,7 +506,7 @@ function renderDepots() {
       h('div', { class: 'vhead' }, h('h2', {}, (manyDepots() ? depotPinTxt(dp) + ' · ' : '') + dp.name), i === 0 && manyDepots() ? h('span', { class: 'chip next' }, 'Principal') : null),
       h('div', { class: 'addr' }, dp.label || dp.address),
       manyDepots() ? h('div', { class: 'hint' }, users.length ? 'Padrão de: ' + users.join(', ') : 'Nenhum veículo tem este como padrão.') : null,
-      h('div', { class: 'inline' },
+      h('div', { class: 'inline edit' },
         h('button', { class: 'btn small', type: 'button', onclick: () => startEditDepot(dp) }, 'Editar'),
         i > 0 ? h('button', { class: 'btn small', type: 'button', onclick: () => api('PATCH', '/api/depots/' + dp.id, { main: true }).then(() => toast(dp.name + ' agora é o depósito principal.')).catch(x => toast(x.message)) }, 'Tornar principal') : null,
         h('button', { class: 'btn small', type: 'button', onclick: () => {
@@ -688,7 +720,7 @@ function renderFailed(data) {
       det);
   }));
 }
-function checkFailed() { if (S.clientFailed !== failSig) { failSig = S.clientFailed; clearTimeout(failTimer); failTimer = setTimeout(loadFailed, 600); } }
+function checkFailed() { if (S.readOnly) return; if (S.clientFailed !== failSig) { failSig = S.clientFailed; clearTimeout(failTimer); failTimer = setTimeout(loadFailed, 600); } }
 
 /* ---------------- sugestões de clientes ---------------- */
 let pickedClient = null, suggItems = [], suggIdx = -1, suggTimer = null, suggSeq = 0;
@@ -774,10 +806,10 @@ async function weekDeliveries() {
 }
 function weekRow(d) {
   const open = isOpen(d), v = S.vehicles.find(x => x.id === d.vehicleId);
-  const date = h('input', { type: 'date', value: d.date, 'aria-label': 'Dia da entrega de ' + d.client, disabled: !open, title: open ? 'Mudar o dia da entrega' : 'Entrega concluída: o dia não muda',
+  const date = h('input', { type: 'date', value: d.date, 'aria-label': 'Dia da entrega de ' + d.client, disabled: !open || S.readOnly, title: S.readOnly ? '' : open ? 'Mudar o dia da entrega' : 'Entrega concluída: o dia não muda',
     onchange: async e => { const to = e.target.value; if (!to) return; try { await api('PATCH', '/api/deliveries/' + d.id, { date: to }); toast(d.client + ' passou para ' + dayLabel(to) + '.'); } catch (x) { e.target.value = d.date; toast(x.message); } } });
   return h('div', { class: 'wrow' + (open ? '' : ' closed') },
-    open ? h('input', { type: 'checkbox', 'aria-label': 'Selecionar ' + d.client, checked: wkSel.has(d.id), onchange: e => { if (e.target.checked) wkSel.add(d.id); else wkSel.delete(d.id); renderMoveBar(); } }) : h('span'),
+    open && !S.readOnly ? h('input', { type: 'checkbox', 'aria-label': 'Selecionar ' + d.client, checked: wkSel.has(d.id), onchange: e => { if (e.target.checked) wkSel.add(d.id); else wkSel.delete(d.id); renderMoveBar(); } }) : h('span'),
     h('div', {}, h('div', { class: 'who' }, d.code ? h('span', { class: 'code' }, d.code) : null, d.client),
       h('div', { class: 'chips' }, h('span', { class: 'chip', style: v ? 'color:' + colorOf(v.id) + ';border-color:currentColor' : '' }, (v ? v.name : 'Sem veículo') + (d.trip ? ' · viagem ' + d.trip : '')), d.boxes ? h('span', { class: 'chip' }, d.boxes + ' cx') : null, statusChip(d), d.priority === 'alta' && open ? h('span', { class: 'chip alta' }, 'Alta') : null)),
     date);
@@ -808,7 +840,7 @@ function dayBlock(day, title, ds, openIds) {
     h('summary', {}, h('span', { class: 'wtitle' }, title),
       h('span', { class: 'meta' }, ds.length ? ds.length + ' planejada' + (ds.length > 1 ? 's' : '') + (ok ? ' · ' + ok + ' entregue' + (ok > 1 ? 's' : '') : '') + (nok ? ' · ' + nok + ' não entregue' + (nok > 1 ? 's' : '') : '') + (pend && (ok || nok) ? ' · ' + pend + ' pendente' + (pend > 1 ? 's' : '') : '') : 'nenhuma entrega')),
     day !== 'late' ? h('div', { class: 'inline' }, h('button', { class: 'btn small', type: 'button', onclick: () => { setOpDay(day); selectTab('p-del'); } }, 'Abrir este dia no mapa'),
-      ds.some(isOpen) ? h('button', { class: 'btn small', type: 'button', onclick: () => { ds.filter(isOpen).forEach(d => wkSel.add(d.id)); renderWeek(); } }, 'Selecionar pendentes') : null) : null,
+      ds.some(isOpen) ? h('button', { class: 'btn small edit', type: 'button', onclick: () => { ds.filter(isOpen).forEach(d => wkSel.add(d.id)); renderWeek(); } }, 'Selecionar pendentes') : null) : null,
     ds.map(weekRow));
   return det;
 }
@@ -1031,7 +1063,7 @@ function clientPopup(c) {
     c.notes ? h('div', { class: 'hint' }, 'Obs.: ' + c.notes) : null,
     c.approx ? h('div', { class: 'hint warn' }, 'Posição aproximada (número não encontrado no mapa). Confira e corrija se precisar.') : null,
     c.geoSource === 'entrega' ? h('div', { class: 'hint' }, '✓ Posição confirmada pelo GPS do motorista nas entregas.') : c.geoSource === 'manual' ? h('div', { class: 'hint' }, '✓ Ponto marcado no mapa.') : null,
-    h('div', { class: 'inline' }, add, h('button', { class: 'btn small', type: 'button', onclick: () => { pickClientId = c.id; map.closePopup(); toast('Clique no mapa, no local exato de ' + c.name + '. Use o zoom para ficar preciso.'); } }, 'Corrigir posição')));
+    h('div', { class: 'inline edit' }, add, h('button', { class: 'btn small', type: 'button', onclick: () => { pickClientId = c.id; map.closePopup(); toast('Clique no mapa, no local exato de ' + c.name + '. Use o zoom para ficar preciso.'); } }, 'Corrigir posição')));
 }
 function drawClients(fit) {
   if (!cmData) return;
@@ -1067,7 +1099,7 @@ function showClientLayer(on) {
 
 /* ---------------- usuários ---------------- */
 let usersData = null, editingUser = null;
-const ROLE_TXT = { admin: 'Administrador', motorista: 'Motorista' };
+const ROLE_TXT = { admin: 'Administrador', motorista: 'Motorista', consulta: 'Só consulta' };
 api('GET', '/api/me').then(me => { $('#who').textContent = me.login; $('#who').title = 'Acesso até ' + new Date(me.exp).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); }).catch(() => {});
 $('#btn-logout').addEventListener('click', async () => { try { await api('POST', '/api/logout'); } catch (e) { /* sai mesmo assim */ } location.replace('/login'); });
 async function loadUsers() { try { usersData = await api('GET', '/api/users'); renderUsers(); } catch (e) { toast(e.message); } }
@@ -1090,7 +1122,7 @@ function fillUserVehicles(cur) {
   const sel = $('#u-veh'), keep = cur || sel.value;
   sel.replaceChildren(h('option', { value: '' }, 'Escolha…'), ...S.vehicles.map(v => h('option', { value: v.id }, v.name + (v.plate ? ' · ' + v.plate : ''))));
   sel.value = S.vehicles.some(v => v.id === keep) ? keep : '';
-  $('#u-veh-f').hidden = $('#u-role').value === 'admin';
+  $('#u-veh-f').hidden = $('#u-role').value !== 'motorista';
 }
 $('#u-role').addEventListener('change', () => fillUserVehicles(''));
 function startEditUser(u) {
@@ -1105,7 +1137,7 @@ function resetUserForm() {
 $('#btn-ucancel').addEventListener('click', resetUserForm);
 $('#uform').addEventListener('submit', async e => {
   e.preventDefault();
-  const role = $('#u-role').value, vehicleId = role === 'admin' ? '' : $('#u-veh').value, password = $('#u-pass').value, b = $('#btn-usave');
+  const role = $('#u-role').value, vehicleId = role === 'motorista' ? $('#u-veh').value : '', password = $('#u-pass').value, b = $('#btn-usave');
   if (role === 'motorista' && !vehicleId) return toast('Escolha o veículo do motorista.');
   b.disabled = true;
   try {
@@ -1140,6 +1172,7 @@ const es = new EventSource('/api/events');
 es.addEventListener('state', e => {
   const prevToday = S.today;
   S = JSON.parse(e.data); gotState = true;
+  document.body.classList.toggle('readonly', !!S.readOnly); $('#rochip').hidden = !S.readOnly; baseCtl.refresh();
   /* Primeiro estado, ou virou o dia e o painel estava em "hoje": acompanha a data de hoje. */
   if (!opDay || (prevToday && prevToday !== S.today && opDay === prevToday)) { const first = !opDay; setOpDay(S.today); if (first) { resetDeliveryForm(); loadRoutes(); } }
   const w = $('#storewarn'); w.textContent = S.storageWarning || ''; w.hidden = !S.storageWarning;
