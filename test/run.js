@@ -68,6 +68,8 @@ const fake = http.createServer((req, res) => {
     // encaixe simulado: cada ponto 0,0001° ao norte, e o caminho pela "rua" faz uma curva no meio
     fake.matchCalls = (fake.matchCalls || 0) + 1;
     const pts = mm[1].split(';').map(p => p.split(',').map(Number)), on = pts.map(([lng, lat]) => [lng, lat + 0.0001]);
+    if (pts.length > 10) { res.statusCode = 400; return res.end(JSON.stringify({ code: 'TooBig', message: 'Too many trace coordinates' })); }
+    if (pts.some(([lng]) => lng === -51)) { res.statusCode = 400; return res.end(JSON.stringify({ code: 'NoMatch', message: 'Could not match the trace.' })); }
     const legs = []; for (let i = 1; i < on.length; i++) { const a = on[i - 1], b = on[i], mid = [(a[0] + b[0]) / 2 + 0.001, (a[1] + b[1]) / 2]; legs.push({ distance: hav([a[1], a[0]], [b[1], b[0]]) * 1.1, steps: [{ geometry: { coordinates: [a, mid] } }, { geometry: { coordinates: [mid, b] } }] }); }
     return res.end(JSON.stringify({ code: 'Ok', tracepoints: on.map((c, i) => ({ location: c, matchings_index: 0, waypoint_index: i })), matchings: [{ legs }] }));
   }
@@ -701,6 +703,13 @@ const fetch = async (url, opt = {}) => {
         const T = require('../public/trajeto.js'), cp = T.clean(hm.points);
         assert.ok(cp[2].path && T.at(cp, cp[1].t + 15000).lng !== (cp[1].lng + cp[2].lng) / 2, 'o veículo anda pela curva');
         assert.ok(cp[4].km > T.km(cp[0], cp[4]), 'distância pelo caminho da rua');
+        // dia longo: vários pedidos pequenos (o OSRM público recusa mais de 10 pontos), e um trecho sem rua fica em linha reta
+        const lines = [line(0, -22.70, -50.10, 0)];
+        for (let m = 1; m <= 25; m++) lines.push(line(m, -22.70, -50.10 - m * 0.01, 60));
+        lines.push(line(26, -22.70, -51, 60), line(27, -22.70, -50.10 - 27 * 0.01, 60));
+        fs.writeFileSync(path.join(adir, 'historico', 'pos-TKH3I61-2026-01-06.jsonl'), lines.join('\n') + '\n');
+        const c0 = fake.matchCalls, hl = (await ac('GET', '/api/history?vehicle=' + av.id + '&date=2026-01-06')).body;
+        assert.ok(fake.matchCalls - c0 >= 3, 'em partes'); assert.ok(hl.points.slice(1, 26).every(p => p[1] === -22.6999), 'todos os pontos andando encaixados');
       } ok('histórico: grava as posições e guarda o plano quando o veículo sai do depósito'); ok('histórico: trajeto encaixado nas ruas (OSRM match)');
       // rastreador sem sinal há 40 min com ignição ligada: vale o celular
       fake.a3 = [rec(-22.80, -50.22, { kmh: 30, min: 40 })]; await wait(400);

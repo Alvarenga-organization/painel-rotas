@@ -782,8 +782,9 @@ async function osrmRoute(points) {
    O rastreador manda um ponto a cada 30 s ou mais; ligar os pontos em linha reta corta curvas e passa fora da pista.
    O serviço "match" do OSRM encaixa cada ponto na rua e devolve o caminho pela rua entre um ponto e o seguinte.
    Resultado por ponto i (andando): [lat, lng] na rua e o caminho desde o ponto i-1. Guardado em memória por placa e dia. */
-const MATCH_MAX = 90;
-const snapCache = new Map();
+let matchMax = Math.max(3, Number(process.env.OSRM_MATCH_MAX) || 10);   // o servidor público do OSRM aceita no máximo uns 10 pontos por pedido
+const snapCache = new Map();   // placa|dia -> { n: pontos já encaixados, snap: Map(índice -> { at, path }) }
+const snapJobs = new Map();
 function cleanTrack(points) {
   const out = [];
   for (const p of points) { const q = out[out.length - 1]; if (!q || p[0] > q[0] || (p[0] === q[0] && (p[1] !== q[1] || p[2] !== q[2]))) out.push(p); }
@@ -791,11 +792,12 @@ function cleanTrack(points) {
 }
 async function osrmMatch(pts) {
   const coords = pts.map(p => p[2] + ',' + p[1]).join(';');
-  const q = 'timestamps=' + pts.map(p => Math.floor(p[0] / 1000)).join(';') + '&radiuses=' + pts.map(() => 35).join(';') + '&geometries=geojson&overview=false&steps=true&tidy=false&gaps=split';
+  const q = 'timestamps=' + pts.map(p => Math.floor(p[0] / 1000)).join(';') + '&radiuses=' + pts.map(() => 35).join(';') + '&geometries=geojson&overview=false&steps=true&gaps=ignore';
   const r = await fetch(OSRM_URL + '/match/v1/driving/' + coords + '?' + q, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) });
-  if (!r.ok) throw new Error('osrm match ' + r.status);
-  const j = await r.json();
-  if (j.code !== 'Ok') { if (j.code === 'NoMatch' || j.code === 'TooBig') return null; throw new Error('osrm match ' + j.code); }
+  let j = null; try { j = await r.json(); } catch (e) { /* sem corpo */ }
+  if (j && j.code === 'NoMatch') return null;          // o OSRM responde 400 quando não acha a rua
+  if (j && j.code === 'TooBig') return 'grande';
+  if (!r.ok || !j || j.code !== 'Ok') throw new Error('osrm match ' + r.status + (j && j.code ? ' ' + j.code : ''));
   return j;
 }
 /* Trechos em movimento: pontos seguidos com velocidade, até 10 min entre um e outro. */
@@ -810,49 +812,61 @@ function movingRuns(pts) {
   }
   return runs;
 }
-async function snapTrack(key, raw, deadline) {
-  const pts = cleanTrack(raw);
-  const c = snapCache.get(key);
-  if (c && c.n === pts.length && c.last === (pts.length ? pts[pts.length - 1][0] : 0)) return { pts, snap: c.snap };
-  const snap = new Map(c ? c.snap : []);   // índice -> { at: [lat,lng], path: [[lat,lng]...] }
-  const from = c && c.n <= pts.length ? Math.max(0, c.n - 3) : 0;
-  let complete = true;
-  for (const run of movingRuns(pts)) {
-    if (run[run.length - 1] < from) continue;
-    const idx = run.filter(i => i >= from - 1);
-    for (let s = 0; s < idx.length - 1; s += MATCH_MAX - 1) {
-      if (Date.now() > deadline) { complete = false; break; }
-      /* O OSRM quer horários sempre crescentes: pontos no mesmo segundo ficam de fora do encaixe. */
-      const win = idx.slice(s, s + MATCH_MAX).filter((i, k, w) => !k || Math.floor(pts[i][0] / 1000) > Math.floor(pts[w[k - 1]][0] / 1000));
-      if (win.length < 2) continue;
-      let j;
-      try { j = await osrmMatch(win.map(i => pts[i])); } catch (e) { complete = false; console.error('Trajeto nas ruas: ' + e.message); continue; }
-      if (!j) continue;
-      const tp = j.tracepoints;
-      win.forEach((i, k) => {
-        const t = tp[k];
-        if (!t) return;
-        const at = [Math.round(t.location[1] * 1e6) / 1e6, Math.round(t.location[0] * 1e6) / 1e6];
-        const e = snap.get(i) || {}; e.at = at; snap.set(i, e);
-        const prev = k ? tp[k - 1] : null;
-        if (!prev || prev.matchings_index !== t.matchings_index || t.waypoint_index !== prev.waypoint_index + 1) return;
-        const leg = j.matchings[t.matchings_index].legs[prev.waypoint_index];
-        if (!leg) return;
-        const path = [];
-        for (const st of leg.steps || []) for (const [lng, lat] of st.geometry.coordinates) {
-          const ll = [Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6], l = path[path.length - 1];
-          if (!l || l[0] !== ll[0] || l[1] !== ll[1]) path.push(ll);
-        }
-        /* Volta grande demais para o tempo entre os pontos: o encaixe errou, fica a linha reta. */
-        const a = pts[win[k - 1]], b = pts[i], straight = hav({ lat: a[1], lng: a[2] }, { lat: b[1], lng: b[2] });
-        const kmh = leg.distance / 1000 / Math.max(1 / 3600, (b[0] - a[0]) / 3600000);
-        if (path.length >= 2 && leg.distance / 1000 <= straight * 2.5 + 0.3 && kmh < 160) e.path = path;
-      });
+function applyMatch(pts, win, j, snap) {
+  const tp = j.tracepoints;
+  win.forEach((i, k) => {
+    const t = tp[k];
+    if (!t) return;
+    const e = snap.get(i) || {};
+    e.at = [Math.round(t.location[1] * 1e6) / 1e6, Math.round(t.location[0] * 1e6) / 1e6];
+    snap.set(i, e);
+    const prev = k ? tp[k - 1] : null;
+    if (!prev || prev.matchings_index !== t.matchings_index || t.waypoint_index !== prev.waypoint_index + 1) return;
+    const leg = j.matchings[t.matchings_index].legs[prev.waypoint_index];
+    if (!leg) return;
+    const path = [];
+    for (const st of leg.steps || []) for (const [lng, lat] of st.geometry.coordinates) {
+      const ll = [Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6], l = path[path.length - 1];
+      if (!l || l[0] !== ll[0] || l[1] !== ll[1]) path.push(ll);
     }
-  }
-  if (complete) snapCache.set(key, { n: pts.length, last: pts.length ? pts[pts.length - 1][0] : 0, snap });
-  if (snapCache.size > 40) snapCache.delete(snapCache.keys().next().value);
-  return { pts, snap };
+    /* Volta grande demais para o tempo entre os pontos: o encaixe errou, fica a linha reta. */
+    const a = pts[win[k - 1]], b = pts[i], straight = hav({ lat: a[1], lng: a[2] }, { lat: b[1], lng: b[2] });
+    const kmh = leg.distance / 1000 / Math.max(1 / 3600, (b[0] - a[0]) / 3600000);
+    if (path.length >= 2 && leg.distance / 1000 <= straight * 2.5 + 0.3 && kmh < 160) e.path = path;
+  });
+}
+/* Encaixa os pontos que faltam, em pedidos pequenos e um de cada vez. Continua mesmo depois que a página já recebeu a resposta. */
+function snapJob(key, pts) {
+  let st = snapCache.get(key);
+  if (!st || st.n > pts.length) { st = { n: 0, snap: new Map() }; snapCache.set(key, st); if (snapCache.size > 40) snapCache.delete(snapCache.keys().next().value); }
+  if (st.n >= pts.length) return Promise.resolve(st);
+  if (snapJobs.has(key)) return snapJobs.get(key);
+  const job = (async () => {
+    const from = Math.max(0, st.n - 3), deadline = Date.now() + 180000;
+    for (const run of movingRuns(pts)) {
+      if (run[run.length - 1] < from) continue;
+      const idx = run.filter(i => i >= from - 1)
+        .filter((i, k, w) => !k || Math.floor(pts[i][0] / 1000) > Math.floor(pts[w[k - 1]][0] / 1000));   // horários sempre crescentes
+      let s = 0, size = matchMax;
+      while (s < idx.length - 1) {
+        if (Date.now() > deadline) return st;
+        const win = idx.slice(s, s + Math.min(size, matchMax));
+        let j;
+        try { j = await osrmMatch(win.map(i => pts[i])); } catch (e) { console.error('Trajeto nas ruas: ' + e.message); return st; }
+        if (j === 'grande') { if (matchMax <= 3) { s += win.length - 1; continue; } matchMax = Math.max(3, Math.min(matchMax, win.length) - 2); continue; }
+        /* Sem rua para o trecho todo: tenta em pedaços menores, para perder só o ponto ruim. */
+        if (j === null && win.length > 2) { size = Math.max(2, Math.floor(win.length / 2)); continue; }
+        if (j) applyMatch(pts, win, j, st.snap);
+        st.n = Math.max(st.n, win[win.length - 1]);
+        s += win.length - 1;
+        if (j) size = matchMax;
+      }
+    }
+    st.n = pts.length;
+    return st;
+  })().finally(() => snapJobs.delete(key));
+  snapJobs.set(key, job);
+  return job;
 }
 
 /* ---------------- roteirização ---------------- */
@@ -1155,7 +1169,10 @@ async function historyOf(vid, day) {
   const plate = A3.plateKey(v.plate);
   const [raw, saved, since] = await Promise.all([plate ? hist.day(plate, day) : [], hist.getPlan(routeKey(v.id, day)), hist.since()]);
   /* Pontos andando vão encaixados na rua, com o caminho pela rua desde o ponto anterior (6º campo). */
-  const { pts, snap } = await snapTrack(plate + '|' + day, raw, Date.now() + 25000);
+  /* Espera o encaixe até 8 s; o que faltar continua sendo feito e aparece na próxima vez que abrir. */
+  const pts = cleanTrack(raw), job = snapJob(plate + '|' + day, pts);
+  const st = await Promise.race([job, new Promise(r => setTimeout(r, 8000))]) || snapCache.get(plate + '|' + day);
+  const snap = st ? st.snap : new Map();
   const points = pts.map((p, i) => { const e = snap.get(i); return e && e.at && p[3] > 0 ? [p[0], e.at[0], e.at[1], p[3], p[4], e.path || null] : e && e.path ? [p[0], p[1], p[2], p[3], p[4], e.path] : p; });
   /* Sem plano guardado (ainda não saiu, ou saiu antes desta função existir): usa o plano atual, sem horário de saída. */
   const plan = saved || planOf(v, day, null);
