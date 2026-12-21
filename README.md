@@ -241,3 +241,7 @@ Se você tiver as duas chaves (Google e TomTom), o Google é usado. A busca grat
 - Todos os dados ficam num único registro (arquivo ou banco). Serve bem para uma empresa; para várias empresas ou muito volume, o próximo passo seria separar em tabelas.
 - O histórico de entregas não é apagado automaticamente, então o registro cresce com o tempo. Com cerca de 100 entregas por dia isso dá alguns megabytes por ano, sem problema. Para anos de histórico com volume alto, o próximo passo seria guardar as entregas numa tabela própria. O traçado das rotas fica guardado só por 2 dias.
 - O painel recebe em tempo real as entregas dos últimos 14 dias em diante; semanas mais antigas são buscadas ao abrir a semana na aba Semana, e o Planejado x Realizado consulta qualquer período.
+
+## Manter o painel acordado (Render gratuito)
+
+No Render, o servidor chama o próprio endereço (`RENDER_EXTERNAL_URL/healthz`) a cada 10 minutos para não "dormir". Não precisa configurar nada: o Render já preenche `RENDER_EXTERNAL_URL`. Para desligar, crie `MANTER_ACORDADO=0`. Ligado 24 h, o serviço usa cerca de 744 das 750 horas gratuitas do mês, então não deixe outro serviço gratuito na mesma conta.

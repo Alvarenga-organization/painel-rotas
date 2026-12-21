@@ -2069,6 +2069,26 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// No plano gratuito do Render o serviço "dorme" após 15 min sem acessos externos.
+// O próprio servidor chama o seu endereço público a cada 10 min para continuar acordado.
+// O Render preenche RENDER_EXTERNAL_URL sozinho; MANTER_ACORDADO=0 desliga.
+function keepAwake() {
+  const base = (process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
+  if (!base || process.env.MANTER_ACORDADO === '0') return;
+  const every = Math.max(60000, Number(process.env.MANTER_ACORDADO_MS) || 10 * 60 * 1000);
+  const ping = async () => {
+    try {
+      const r = await fetch(base + '/healthz', { signal: AbortSignal.timeout(30000), headers: { 'user-agent': 'painel-rotas-keepalive' } });
+      if (!r.ok) console.error('Manter acordado: /healthz respondeu ' + r.status);
+    } catch (e) {
+      console.error('Manter acordado: ' + e.message);
+    }
+  };
+  setInterval(ping, every).unref();
+  setTimeout(ping, 60000).unref();
+  console.log('Manter acordado: chamando ' + base + '/healthz a cada ' + Math.round(every / 60000) + ' min');
+}
+
 (async () => {
   try {
     const saved = await store.load();
@@ -2084,5 +2104,6 @@ const server = http.createServer(async (req, res) => {
     if (store.temporary) console.error('ATENÇÃO: sem DATABASE_URL, os dados ficam num arquivo temporário e serão apagados quando o servidor reiniciar.');
     resumePending();
     if (A3_TOKEN) pollTrackers();
+    keepAwake();
   });
 })();
