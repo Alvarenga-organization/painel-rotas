@@ -97,6 +97,7 @@ function pgStore(url, dataDir) {
       version = version === null ? 1 : version + 1;
       if (Date.now() - lastBackup >= BACKUP_MS) await backup(text, 'automático');
     },
+    pool,
     close: () => pool.end()
   };
 }

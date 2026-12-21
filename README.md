@@ -245,3 +245,12 @@ Se você tiver as duas chaves (Google e TomTom), o Google é usado. A busca grat
 ## Manter o painel acordado (Render gratuito)
 
 No Render, o servidor chama o próprio endereço (`RENDER_EXTERNAL_URL/healthz`) a cada 10 minutos para não "dormir". Não precisa configurar nada: o Render já preenche `RENDER_EXTERNAL_URL`. Para desligar, crie `MANTER_ACORDADO=0`. Ligado 24 h, o serviço usa cerca de 744 das 750 horas gratuitas do mês, então não deixe outro serviço gratuito na mesma conta.
+
+## Histórico dos veículos
+
+A página **Histórico dos veículos** (botão no topo do painel) mostra o trajeto gravado de cada veículo num dia: rota animada, velocidades com alerta acima do limite, paradas (com tempo de motor ligado) e o **projetado x realizado**.
+
+- Cada posição nova do rastreador A3 é gravada (tabela `painel_posicoes` no Postgres; sem banco, arquivos em `DATA_DIR/historico`). Não dá para ver dias antes da gravação começar, porque a A3 não fornece histórico.
+- O projetado é a rota do painel no momento em que o veículo sai do depósito (tabela `painel_planos`).
+- `HISTORICO_DIAS` (padrão 90) define por quantos dias os pontos ficam guardados.
+- O limite de velocidade do alerta é escolhido na própria página (padrão 80 km/h).

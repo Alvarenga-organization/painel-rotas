@@ -675,6 +675,12 @@ const fetch = async (url, opt = {}) => {
       v = await veh(); assert.strictEqual(v.tracker.speed, 46);
       await ac('POST', '/api/deliveries', { client: 'B', address: 'Rua B', lat: -22.81, lng: -50.23, vehicleId: av.id });
       assert.deepStrictEqual(await start(), [-22.80, -50.22]); ok('rastreador: depois de sair do depósito, a rota parte de onde o veículo está');
+      const hs = (await ac('GET', '/api/history?vehicle=' + av.id)).body;
+      assert.ok(hs.points.length >= 3, 'pontos gravados'); assert.ok(hs.points.every((p, i) => i === 0 || p[0] >= hs.points[i - 1][0]));
+      assert.ok(hs.points.some(p => p[1] === -22.80 && p[3] === 46)); assert.strictEqual(hs.since, hs.day);
+      assert.ok(hs.planSaved, 'plano guardado na saída'); assert.strictEqual(hs.plan.stops[0].id, d1.id); assert.ok(hs.plan.start > 0);
+      assert.strictEqual((await ac('GET', '/api/history?vehicle=nao-existe')).status, 404);
+      assert.ok(fs.readdirSync(path.join(adir, 'historico')).some(f => f.startsWith('pos-TKH3I61-'))); ok('histórico: grava as posições e guarda o plano quando o veículo sai do depósito');
       // rastreador sem sinal há 40 min com ignição ligada: vale o celular
       fake.a3 = [rec(-22.80, -50.22, { kmh: 30, min: 40 })]; await wait(400);
       assert.strictEqual((await veh()).posSource, 'celular'); ok('rastreador sem sinal: usa o celular');
@@ -684,6 +690,29 @@ const fetch = async (url, opt = {}) => {
       assert.strictEqual((await ac('POST', '/api/driver/' + av.token + '/deliver', { id: d1.id })).status, 200);
       fake.a3status = 0;
     } finally { asrv.kill(); }
+
+    {
+    // trajeto gravado: paradas, saída e volta, projetado x realizado
+    const T = require('../public/trajeto.js');
+    const t0 = Date.parse('2026-12-21T10:00:00Z'), dep = { lat: -22.785, lng: -50.205 }, cli = { lat: -22.80, lng: -50.30 };
+    const pts = [], add = (min, p, v, ign = 1) => pts.push([t0 + min * 60000, p.lat, p.lng, v, ign]);
+    add(0, dep, 0); add(5, dep, 0);
+    for (let i = 1; i <= 10; i++) add(5 + i, { lat: dep.lat + (cli.lat - dep.lat) * i / 10, lng: dep.lng + (cli.lng - dep.lng) * i / 10 }, i === 5 ? 92 : 60);
+    add(16, cli, 0); add(20, cli, 0, 0); add(30, cli, 0, 0);
+    add(31, { lat: -22.70, lng: -50.30 }, 300); // salto impossível do GPS
+    for (let i = 1; i <= 10; i++) add(31 + i, { lat: cli.lat + (dep.lat - cli.lat) * i / 10, lng: cli.lng + (dep.lng - cli.lng) * i / 10 }, i === 10 ? 0 : 55);
+    add(50, dep, 0, 0);
+    const A = T.analyze({ points: pts, depots: [{ ...dep, id: 'D' }], deliveries: [{ id: 'x', client: 'Loja', ...cli, status: 'entregue' }],
+      plan: { start: null, distanceM: 20000, durationS: 2400, stops: [{ id: 'x', client: 'Loja', ...cli, etaMin: 9 }, { id: 'y', client: 'Outra', lat: -22.9, lng: -50.4, etaMin: 30 }] } });
+    assert.strictEqual(A.pts.length, pts.length - 1, 'descarta o salto');
+    assert.strictEqual(A.departAt, t0 + 5 * 60000); assert.strictEqual(A.backAt, t0 + 41 * 60000);
+    const sc = A.stops.find(x => x.kind === 'cliente'); assert.strictEqual(sc.name, 'Loja'); assert.strictEqual(Math.round(sc.min), 16); assert.strictEqual(sc.ignMin, 4);
+    assert.strictEqual(A.planned[0].planAt, t0 + 14 * 60000); assert.strictEqual(A.planned[0].realAt, t0 + 16 * 60000); assert.strictEqual(A.missed.length, 1);
+    assert.ok(Math.abs(A.realKm - 2 * T.km(dep, cli)) < 0.05, 'ida e volta');
+    const st = T.stats(A.pts, A.pts[0].t, A.pts[A.pts.length - 1].t, 80);
+    assert.strictEqual(st.vmax, 92); assert.strictEqual(st.alerts, 1); assert.ok(Math.abs(st.idle - 19) < 0.01, 'parado ligado: 6 + 9 min no depósito e 4 no cliente');
+    ok('trajeto: acha paradas, saída e volta, e compara com o plano');
+    }
 
     {
     // planejamento da semana pelo relatório de pedidos

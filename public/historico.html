@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Histórico dos veículos · Painel de Rotas</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/style.css">
+<style>
+.hx{display:grid;gap:14px;max-width:1400px;margin:0 auto}
+.hx-top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px 24px}
+.hx-top .eyebrow{font:500 12px var(--f-mono);color:var(--muted);letter-spacing:.04em;margin:0 0 4px}
+.hx-note{font-size:12px;color:var(--muted);border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:5px 12px}
+.hx-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.vchip{min-height:44px;padding:0 12px;display:inline-flex;align-items:center;gap:8px;border-radius:8px;font:500 14px var(--f-body);cursor:pointer;background:var(--surface);color:var(--ink);border:1px solid var(--line)}
+.vchip[aria-pressed=true]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+.vchip i{width:10px;height:10px;border-radius:50%;border:2px solid #fff}
+.vchip small{font:500 11px var(--f-mono);opacity:.75}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
+.seg button{min-height:40px;padding:0 12px;border:0;background:none;color:var(--ink);font:500 13px var(--f-body);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink)}
+.hx-main{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+.hx-left{flex:999 1 560px;min-width:0;display:grid;gap:10px}
+.hx-right{flex:1 1 340px;min-width:0;display:grid;gap:12px}
+.box{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px;display:grid;gap:10px;min-width:0}
+.box-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#hmap{height:min(62vh,620px);min-height:340px;border:1px solid var(--line);border-radius:10px;z-index:0}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{display:inline-block;width:18px;height:5px;border-radius:3px}
+.legend i.dot{width:10px;height:10px;border-radius:50%}
+.legend i.dash{height:0;border-top:3px dashed var(--muted);border-radius:0}
+.play{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.clock{font:600 26px var(--f-display);font-variant-numeric:tabular-nums;min-width:78px}
+.st{font-size:13px;font-weight:600;padding:4px 10px;border-radius:999px}
+.st.andando{background:#e8eefc;color:#0b3a99}.st.parado{background:#fff4c2;color:#6b5300}.st.desligado{background:#fde4e1;color:#a3170c}.st.sem{background:var(--surface2);color:var(--muted)}
+input[type=range]{width:100%;min-height:32px;padding:0;border:0;accent-color:var(--accent);background:none}
+.spark{width:100%;height:90px;display:block;background:var(--surface2);border-radius:6px}
+.kp{margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px}
+.kp dt{font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+.kp dd{margin:0;font:600 24px var(--f-display);font-variant-numeric:tabular-nums}
+.kp dd small{font:400 12px var(--f-body);color:var(--muted);margin-left:3px}
+.t{width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
+.t th,.t td{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:middle}
+.t thead th{font-weight:500;color:var(--muted);font-size:12px}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+.t tr.now{background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.t .nm{font-variant-numeric:tabular-nums;white-space:nowrap}
+.t .sub{display:block;font-size:11px;color:var(--muted);margin-top:2px}
+.t .late{color:var(--warn);font-weight:600}.t .early{color:var(--accent);font-weight:600}.t .even{color:var(--muted);font-weight:600}
+.tbtn{min-height:32px;padding:2px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--accent);font:500 12px var(--f-mono);cursor:pointer}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;flex:none;margin-right:6px;vertical-align:middle}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink);min-height:32px}
+.check input{width:18px;height:18px;min-height:0;accent-color:var(--accent)}
+.empty{padding:28px 16px;text-align:center;color:var(--muted)}
+.vtag{background:#12202b;color:#fff;font:500 11px var(--f-mono);padding:2px 6px;border-radius:4px;border:0;box-shadow:none}
+.vtag::before{display:none}
+.hx-lim{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.hx-lim input{width:76px;min-height:36px}
+.daybox{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.daybox input{width:auto}
+@media (prefers-reduced-motion: reduce){*{scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div class="hx">
+  <header class="hx-top">
+    <div>
+      <p class="eyebrow">PAINEL DE ROTAS</p>
+      <h1>Histórico dos veículos</h1>
+    </div>
+    <div class="hx-bar">
+      <span class="hx-note" id="since"></span>
+      <a class="btn small" href="/">Voltar ao painel</a>
+    </div>
+  </header>
+
+  <div class="hx-bar">
+    <div class="hx-bar" id="vchips" role="group" aria-label="Veículo"></div>
+    <span style="flex:1"></span>
+    <label class="daybox">Data <input type="date" id="hday"></label>
+    <div class="seg" id="period" role="group" aria-label="Período">
+      <button type="button" data-p="dia" aria-pressed="true">Dia todo</button>
+      <button type="button" data-p="manha" aria-pressed="false">Manhã</button>
+      <button type="button" data-p="tarde" aria-pressed="false">Tarde</button>
+    </div>
+  </div>
+
+  <div class="hx-main">
+    <section class="hx-left" aria-label="Trajeto">
+      <div id="hmap" role="application" aria-label="Mapa do trajeto"></div>
+      <div class="legend">
+        <span><i class="dash"></i>projetado</span>
+        <span><i style="background:#7fb2e0"></i>até 40 km/h</span>
+        <span><i style="background:#1456d6"></i>40 a 70</span>
+        <span><i style="background:#0b2a66"></i>70 a <b class="lim"></b></span>
+        <span><i style="background:#c04fa8"></i>acima de <b class="lim"></b></span>
+        <span><i class="dot" style="background:#f2c200;border:1px solid #8a6d00"></i>parado ligado</span>
+        <span><i class="dot" style="background:#d92d20"></i>desligado</span>
+      </div>
+      <div class="box">
+        <div class="play">
+          <button class="btn primary" id="btn-play" type="button" style="min-width:110px;min-height:44px">Reproduzir</button>
+          <span class="clock" id="clock">--:--</span>
+          <span class="st sem" id="status">Sem dados</span>
+          <span style="flex:1"></span>
+          <span class="hint">Velocidade da reprodução</span>
+          <div class="seg" id="rates" role="group" aria-label="Velocidade da reprodução">
+            <button type="button" data-r="60" aria-pressed="false">60×</button>
+            <button type="button" data-r="300" aria-pressed="true">300×</button>
+            <button type="button" data-r="900" aria-pressed="false">900×</button>
+          </div>
+        </div>
+        <label class="hint" for="seek" id="rangetxt">Linha do tempo</label>
+        <input type="range" id="seek" min="0" max="1" step="1" value="0">
+        <div class="box-head" style="font-size:12px;color:var(--muted)"><span>Velocidade ao longo do período</span>
+          <label class="hx-lim">Limite <input type="number" id="limit" min="20" max="150" step="5" inputmode="numeric"> km/h</label></div>
+        <svg class="spark" id="spark" viewBox="0 0 1000 90" preserveAspectRatio="none" role="img" aria-label="Gráfico de velocidade ao longo do período"></svg>
+      </div>
+      <div class="box">
+        <div class="box-head"><h2 id="stops-h">Paradas</h2>
+          <label class="check"><input type="checkbox" id="show-stops" checked> Mostrar no mapa</label></div>
+        <p class="hint">Toque no horário para ir até a parada. Diferença em laranja: mais de 10 min de atraso em relação ao previsto.</p>
+        <div style="overflow-x:auto"><table class="t">
+          <thead><tr><th scope="col" style="width:16%">Chegou</th><th scope="col" style="width:54%">Local</th><th scope="col" style="width:15%">Previsto</th><th scope="col" style="width:15%">Dif.</th></tr></thead>
+          <tbody id="stops"></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <aside class="hx-right">
+      <div class="box">
+        <div class="box-head"><h2>Projetado x realizado</h2>
+          <label class="check"><input type="checkbox" id="show-plan" checked> Rota no mapa</label></div>
+        <table class="t">
+          <thead><tr><th scope="col" style="width:40%"><span class="sr-only">Item</span></th><th scope="col" style="width:20%">Projetado</th><th scope="col" style="width:20%">Realizado</th><th scope="col" style="width:20%">Dif.</th></tr></thead>
+          <tbody id="cmp"></tbody>
+        </table>
+        <p class="hint" id="plan-note"></p>
+      </div>
+      <div class="box">
+        <h2 id="sum-h">Resumo</h2>
+        <dl class="kp">
+          <div><dt>Distância</dt><dd id="k-km">0</dd></div>
+          <div><dt>Velocidade máx.</dt><dd id="k-vmax">0</dd></div>
+          <div><dt>Média andando</dt><dd id="k-avg">0</dd></div>
+          <div><dt>Acima de <span class="lim"></span></dt><dd id="k-alerts">0</dd></div>
+          <div><dt>Tempo andando</dt><dd id="k-moving">0</dd></div>
+          <div><dt>Parado ligado</dt><dd id="k-idle">0</dd></div>
+        </dl>
+        <p class="hint" id="k-trip"></p>
+      </div>
+    </aside>
+  </div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/trajeto.js"></script>
+<script src="/historico.js"></script>
+</body>
+</html>
