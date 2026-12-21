@@ -63,6 +63,14 @@ const fake = http.createServer((req, res) => {
     const legs = []; for (let i = 1; i < pts.length; i++) { const d = hav([pts[i - 1][1], pts[i - 1][0]], [pts[i][1], pts[i][0]]) * 1.2; legs.push({ distance: d, duration: d / 8 }); }
     return res.end(JSON.stringify({ code: 'Ok', routes: [{ distance: legs.reduce((s, l) => s + l.distance, 0), duration: legs.reduce((s, l) => s + l.duration, 0), geometry: { type: 'LineString', coordinates: pts }, legs }] }));
   }
+  const mm = u.pathname.match(/^\/match\/v1\/driving\/(.+)$/);
+  if (mm) {
+    // encaixe simulado: cada ponto 0,0001° ao norte, e o caminho pela "rua" faz uma curva no meio
+    fake.matchCalls = (fake.matchCalls || 0) + 1;
+    const pts = mm[1].split(';').map(p => p.split(',').map(Number)), on = pts.map(([lng, lat]) => [lng, lat + 0.0001]);
+    const legs = []; for (let i = 1; i < on.length; i++) { const a = on[i - 1], b = on[i], mid = [(a[0] + b[0]) / 2 + 0.001, (a[1] + b[1]) / 2]; legs.push({ distance: hav([a[1], a[0]], [b[1], b[0]]) * 1.1, steps: [{ geometry: { coordinates: [a, mid] } }, { geometry: { coordinates: [mid, b] } }] }); }
+    return res.end(JSON.stringify({ code: 'Ok', tracepoints: on.map((c, i) => ({ location: c, matchings_index: 0, waypoint_index: i })), matchings: [{ legs }] }));
+  }
   const mtab = u.pathname.match(/^\/table\/v1\/driving\/(.+)$/);
   if (mtab) {
     fake.tableCalls = (fake.tableCalls || 0) + 1;
@@ -680,7 +688,20 @@ const fetch = async (url, opt = {}) => {
       assert.ok(hs.points.some(p => p[1] === -22.80 && p[3] === 46)); assert.strictEqual(hs.since, hs.day);
       assert.ok(hs.planSaved, 'plano guardado na saída'); assert.strictEqual(hs.plan.stops[0].id, d1.id); assert.ok(hs.plan.start > 0);
       assert.strictEqual((await ac('GET', '/api/history?vehicle=nao-existe')).status, 404);
-      assert.ok(fs.readdirSync(path.join(adir, 'historico')).some(f => f.startsWith('pos-TKH3I61-'))); ok('histórico: grava as posições e guarda o plano quando o veículo sai do depósito');
+      assert.ok(fs.readdirSync(path.join(adir, 'historico')).some(f => f.startsWith('pos-TKH3I61-')));
+      {
+        const t0 = Date.parse('2026-01-05T10:00:00-03:00'), line = (m, lat, lng, v) => JSON.stringify([t0 + m * 30000, lat, lng, v, 1]);
+        fs.writeFileSync(path.join(adir, 'historico', 'pos-TKH3I61-2026-01-05.jsonl'), [line(0, -22.78, -50.20, 0), line(1, -22.78, -50.21, 50), line(2, -22.78, -50.22, 52), line(3, -22.78, -50.23, 48), line(4, -22.78, -50.23, 0)].join('\n') + '\n');
+        const before = fake.matchCalls || 0;
+        const hm = (await ac('GET', '/api/history?vehicle=' + av.id + '&date=2026-01-05')).body;
+        assert.strictEqual(hm.points.length, 5); assert.ok(fake.matchCalls > before, 'chamou o encaixe');
+        assert.strictEqual(hm.points[2][1], -22.7799, 'ponto andando vai para a rua'); assert.strictEqual(hm.points[0][1], -22.78, 'parado fica onde está');
+        assert.ok(Array.isArray(hm.points[2][5]) && hm.points[2][5].length === 3, 'caminho pela rua desde o ponto anterior');
+        const calls = fake.matchCalls; await ac('GET', '/api/history?vehicle=' + av.id + '&date=2026-01-05'); assert.strictEqual(fake.matchCalls, calls, 'guardado em memória');
+        const T = require('../public/trajeto.js'), cp = T.clean(hm.points);
+        assert.ok(cp[2].path && T.at(cp, cp[1].t + 15000).lng !== (cp[1].lng + cp[2].lng) / 2, 'o veículo anda pela curva');
+        assert.ok(cp[4].km > T.km(cp[0], cp[4]), 'distância pelo caminho da rua');
+      } ok('histórico: grava as posições e guarda o plano quando o veículo sai do depósito'); ok('histórico: trajeto encaixado nas ruas (OSRM match)');
       // rastreador sem sinal há 40 min com ignição ligada: vale o celular
       fake.a3 = [rec(-22.80, -50.22, { kmh: 30, min: 40 })]; await wait(400);
       assert.strictEqual((await veh()).posSource, 'celular'); ok('rastreador sem sinal: usa o celular');

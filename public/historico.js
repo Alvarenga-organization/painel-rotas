@@ -98,6 +98,11 @@ function buildRuns() {
     if (b.t < S.lo || a.t > S.hi || (a.v === 0 && b.v === 0) || b.t - a.t > 10 * MIN) { cur = null; continue; }
     const bd = band(b.v);
     if (!cur || cur.band !== bd) { cur = { band: bd, ll: [[a.lat, a.lng]], ts: [a.t] }; runs.push(cur); }
+    if (b.path) {
+      /* Pelo caminho da rua: cada vértice ganha um horário proporcional à distância percorrida. */
+      const total = Trajeto.pathKm(b.path) || 1; let d = 0;
+      b.path.forEach((c, k) => { if (k) d += Trajeto.km(b.path[k - 1], c); cur.ll.push([c.lat, c.lng]); cur.ts.push(a.t + (b.t - a.t) * Math.min(1, d / total)); });
+    }
     cur.ll.push([b.lat, b.lng]); cur.ts.push(b.t);
   }
   S.runs = runs;
