@@ -8,6 +8,19 @@
   const R = Math.PI / 180;
   const km = (a, b) => { const dLat = (b.lat - a.lat) * R, dLng = (b.lng - a.lng) * R; const s = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * R) * Math.cos(b.lat * R) * Math.sin(dLng / 2) ** 2; return 2 * 6371 * Math.asin(Math.sqrt(s)); };
   const MIN = 60000;
+  const pathKm = path => { let d = 0; for (let i = 1; i < path.length; i++) d += km(path[i - 1], path[i]); return d; };
+  /* Ponto a uma fração f (0 a 1) do comprimento do caminho. */
+  function along(path, f) {
+    const total = pathKm(path);
+    if (!(total > 0)) return path[path.length - 1];
+    let goal = total * Math.min(1, Math.max(0, f));
+    for (let i = 1; i < path.length; i++) {
+      const d = km(path[i - 1], path[i]);
+      if (goal <= d && d > 0) { const g = goal / d; return { lat: path[i - 1].lat + (path[i].lat - path[i - 1].lat) * g, lng: path[i - 1].lng + (path[i].lng - path[i - 1].lng) * g }; }
+      goal -= d;
+    }
+    return path[path.length - 1];
+  }
   const STOP_MIN = 3;        // parado por pelo menos 3 min conta como parada
   const STOP_KM = 0.12;      // e sem sair de um raio de 120 m
   const DEPOT_KM = 0.3;
@@ -18,19 +31,23 @@
   /* [t, lat, lng, vel, ign] -> pontos em ordem, sem saltos impossíveis do GPS. */
   function clean(raw) {
     const out = [];
+    let prevKept = false;
     for (const r of raw || []) {
       const p = { t: Number(r[0]), lat: Number(r[1]), lng: Number(r[2]), v: Math.max(0, Number(r[3]) || 0), ign: r[4] == null ? null : !!r[4] };
-      if (!Number.isFinite(p.t) || !Number.isFinite(p.lat) || !Number.isFinite(p.lng)) continue;
+      if (!Number.isFinite(p.t) || !Number.isFinite(p.lat) || !Number.isFinite(p.lng)) { prevKept = false; continue; }
       const q = out[out.length - 1];
       if (q) {
-        if (p.t <= q.t) continue;
+        if (p.t <= q.t) { prevKept = false; continue; }
         const h = (p.t - q.t) / 3600000;
-        if (h < 0.2 && km(q, p) / h > 180) continue;
+        if (h < 0.2 && km(q, p) / h > 180) { prevKept = false; continue; }
       }
+      /* Caminho pela rua desde o ponto anterior (vem do servidor); só vale se o anterior não foi descartado. */
+      if (prevKept && Array.isArray(r[5]) && r[5].length > 1) p.path = r[5].map(c => ({ lat: Number(c[0]), lng: Number(c[1]) }));
       out.push(p);
+      prevKept = true;
     }
     let acc = 0;
-    out.forEach((p, i) => { if (i) { const q = out[i - 1], d = km(q, p); if (p.v > 0 || q.v > 0 || d > 0.3) acc += d; } p.km = acc; });
+    out.forEach((p, i) => { if (i) { const q = out[i - 1], d = p.path ? pathKm(p.path) : km(q, p); if (p.v > 0 || q.v > 0 || d > 0.3) acc += d; } p.km = acc; });
     return out;
   }
 
@@ -130,11 +147,12 @@
       if (pts[i].t >= t) {
         const a = pts[i - 1], b = pts[i], f = (t - a.t) / (b.t - a.t);
         if (b.t - a.t > GAP_MIN * MIN || (a.v === 0 && b.v === 0)) return { ...a };
-        return { t, lat: a.lat + (b.lat - a.lat) * f, lng: a.lng + (b.lng - a.lng) * f, v: Math.round(a.v + (b.v - a.v) * f), ign: b.ign };
+        const ll = b.path ? along(b.path, f) : { lat: a.lat + (b.lat - a.lat) * f, lng: a.lng + (b.lng - a.lng) * f };
+        return { t, lat: ll.lat, lng: ll.lng, v: Math.round(a.v + (b.v - a.v) * f), ign: b.ign };
       }
     }
     return pts[pts.length - 1];
   }
 
-  return { clean, findStops, analyze, stats, at, km };
+  return { clean, findStops, analyze, stats, at, km, along, pathKm };
 });
