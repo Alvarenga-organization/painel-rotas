@@ -13,6 +13,7 @@ const { createStore } = require('./storage.js');
 const A3 = require('./rastreador.js');
 const Plan = require('./planejamento.js');
 const Users = require('./usuarios.js');
+const History = require('./historico.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -69,6 +70,8 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 /* ---------------- armazenamento ---------------- */
 const store = createStore(DATA_DIR);
+/* Pontos do rastreador e plano de cada dia, fora do estado do painel. */
+const hist = History.createHistory({ pool: store.pool || null, dataDir: DATA_DIR, keepDays: process.env.HISTORICO_DIAS });
 const emptyDb = () => ({ vehicles: [], deliveries: [], clients: [], cepcache: {}, depots: [], loadDepots: {}, settings: { suffix: '' }, routes: {}, summary: null, geocache: {}, users: [], sessions: {} });
 let db = emptyDb();
 /* Grava no máximo uma vez a cada store.delayMs; alterações feitas durante a gravação geram outra em seguida. */
@@ -1046,6 +1049,48 @@ function deliveryFix(v) {
   return null;
 }
 let lastTrackers = null;
+/* ---------------- histórico: posições gravadas e o plano do dia (projetado x realizado) ---------------- */
+const lastPoint = new Map();
+function recordPoint(v, rec) {
+  const plate = A3.plateKey(v.plate);
+  const key = rec.at + '|' + rec.lat + '|' + rec.lng;
+  if (!plate || lastPoint.get(plate) === key) return;
+  lastPoint.set(plate, key);
+  hist.add([{ plate, at: rec.at, lat: rec.lat, lng: rec.lng, speed: rec.speed, ignition: rec.ignition }]).catch(e => console.error('Histórico: não gravou a posição (' + e.message + ').'));
+}
+/* Paradas e rota planejadas do veículo no dia, como estão agora. start = saída do depósito (ou null). */
+function planOf(v, day, start) {
+  const r = db.routes[routeKey(v.id, day)];
+  const stops = db.deliveries.filter(d => d.vehicleId === v.id && d.date === day && d.order > 0 && validLat(num(d.lat)) && validLng(num(d.lng)))
+    .sort((a, b) => a.order - b.order)
+    .map(d => ({ id: d.id, client: d.client, code: d.code || '', lat: d.lat, lng: d.lng, order: d.order, etaMin: d.etaMin == null ? null : d.etaMin }));
+  if (!stops.length) return null;
+  return { start, stops, geometry: r ? r.geometry : null, distanceM: r ? r.distanceM : null, durationS: r ? r.durationS : null, straight: !!(r && r.straight) };
+}
+/* Na primeira saída do depósito no dia, guarda o plano: é ele que vira o "projetado". */
+function savePlan(v, day, at) {
+  const plan = planOf(v, day, at);
+  if (plan) hist.savePlan(routeKey(v.id, day), plan).catch(e => console.error('Histórico: não gravou o plano (' + e.message + ').'));
+}
+async function historyOf(vid, day) {
+  const v = db.vehicles.find(x => x.id === vid) || (!vid && (db.vehicles.find(x => x.active !== false && A3.plateKey(x.plate)) || db.vehicles[0]));
+  if (!v) throw new HttpError(404, vid ? 'Veículo não encontrado.' : 'Nenhum veículo cadastrado.');
+  const plate = A3.plateKey(v.plate);
+  const [points, saved, since] = await Promise.all([plate ? hist.day(plate, day) : [], hist.getPlan(routeKey(v.id, day)), hist.since()]);
+  /* Sem plano guardado (ainda não saiu, ou saiu antes desta função existir): usa o plano atual, sem horário de saída. */
+  const plan = saved || planOf(v, day, null);
+  const depot = depotFor(v.id, day);
+  return {
+    day, since, plan, planSaved: !!saved,
+    vehicle: { id: v.id, name: v.name, plate: v.plate, driver: v.driver || '', kind: v.kind || 'van' },
+    vehicles: db.vehicles.map((x, i) => ({ id: x.id, name: x.name, plate: x.plate, index: i, active: x.active !== false })),
+    depots: db.depots.map(d => ({ id: d.id, name: d.name, lat: d.lat, lng: d.lng })), depotId: depot ? depot.id : '',
+    deliveries: db.deliveries.filter(d => d.vehicleId === v.id && d.date === day).map(d => ({ id: d.id, client: d.client, code: d.code || '', lat: d.lat, lng: d.lng, status: d.status, deliveredAt: d.deliveredAt || null, failedAt: d.failedAt || null })),
+    points
+  };
+}
+setInterval(() => hist.prune().catch(e => console.error('Histórico: limpeza falhou (' + e.message + ').')), 6 * 3600000).unref();
+
 /* Liga cada registro ao veículo de mesma placa. */
 function applyTrackers() {
   if (!lastTrackers) return;
@@ -1053,11 +1098,12 @@ function applyTrackers() {
   for (const v of db.vehicles) {
     const rec = lastTrackers.recs.get(A3.plateKey(v.plate));
     if (rec) {
+      recordPoint(v, rec);
       v.tracker = { ...rec, seen: lastTrackers.at };
       /* Saída do depósito: visto no depósito hoje e depois fora dele. Voltou, zera. */
       if (dayOf(rec.at) === t0) {
         const before = v.outDay + '|' + v.depotDay;
-        if (nearDepot(rec)) { v.depotDay = t0; v.outDay = ''; v.depotAt = rec.at; } else if (v.depotDay === t0) v.outDay = t0;
+        if (nearDepot(rec)) { v.depotDay = t0; v.outDay = ''; v.depotAt = rec.at; } else if (v.depotDay === t0) { if (v.outDay !== t0) savePlan(v, t0, rec.at); v.outDay = t0; }
         if (before !== v.outDay + '|' + v.depotDay) persistNeeded = true;
       }
     } else delete v.tracker;
@@ -1461,7 +1507,7 @@ function newDelivery(row, now) {
   }
   return d;
 }
-const VIEWER_READS = ['/api/events', '/api/state', '/api/routes', '/api/deliveries', '/api/report', '/api/clients/map', '/api/clients/search'];
+const VIEWER_READS = ['/api/history', '/api/events', '/api/state', '/api/routes', '/api/deliveries', '/api/report', '/api/clients/map', '/api/clients/search'];
 async function adminApi(req, res, url, p, ses) {
   const m = req.method, viewer = ses.user.role === 'consulta';
   /* Consulta: só estas leituras. Qualquer outra coisa, inclusive o que for criado no futuro, é recusada. */
@@ -1479,6 +1525,7 @@ async function adminApi(req, res, url, p, ses) {
     return;
   }
   if (p === '/api/state' && m === 'GET') return json(res, 200, viewer ? viewState() : publicState());
+  if (p === '/api/history' && m === 'GET') return json(res, 200, await historyOf(url.searchParams.get('vehicle') || '', dayParam(url.searchParams.get('date'))));
   if (p === '/api/routes' && m === 'GET') {
     /* Rotas de um dia, por veículo. */
     const day = dayParam(url.searchParams.get('date')), out = {};

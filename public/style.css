@@ -241,3 +241,4 @@ body.readonly .edit{display:none!important}
 #c-uf{text-transform:uppercase}
 .crow{display:grid;gap:8px;padding:12px 0;border-top:1px solid var(--line)}
 .cacts{display:flex;flex-wrap:wrap;gap:6px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
