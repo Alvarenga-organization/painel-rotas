@@ -243,8 +243,8 @@ body.readonly .edit{display:none!important}
 .cacts{display:flex;flex-wrap:wrap;gap:6px}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 /* Marca Rastro: o r com passado (tracejado), agora (contínuo + ponto) e próximo (pontilhado até o alvo) */
-:root{--mk-now:var(--ink);--mk-past:#8ba0b1;--mk-acc:var(--accent)}
-@media (prefers-color-scheme: dark){:root{--mk-past:#5f7d95}}
+:root{--mk-now:#08182a;--mk-past:#8ba0b1;--mk-acc:#0a9fb2}
+@media (prefers-color-scheme: dark){:root{--mk-now:#eaf6f8;--mk-past:#5f7d95;--mk-acc:#36d6e7}}
 .logo{display:inline-flex;align-items:center;gap:10px;margin:0;color:var(--ink);text-decoration:none}
 .logo .mark{width:44px;height:34px;flex:none}
 .logo .wm{font:500 19px/1 'Unbounded',var(--f-display);letter-spacing:.14em}
