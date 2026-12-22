@@ -325,3 +325,33 @@ body.readonly .edit{display:none!important}
   #map.full{position:fixed;inset:0;height:auto;min-height:0;border-radius:0;border:0;z-index:1500}
 }
 @media (prefers-reduced-motion:reduce){.msheet{animation:none}}
+
+/* cercas */
+.chk{display:flex;align-items:center;gap:8px;font:500 14px var(--f-body);color:var(--ink);min-height:36px}
+.chk input{width:18px;height:18px;min-height:0;accent-color:var(--accent-text)}
+.fsub{padding-left:26px;align-items:center;font-size:13px;color:var(--muted)}
+.fsub input{width:auto;min-height:36px}
+.fcolors{display:flex;gap:8px}
+.fcolors button{width:34px;height:34px;border-radius:8px;border:2px solid transparent;cursor:pointer}
+.fcolors button[aria-pressed=true]{border-color:var(--ink);box-shadow:inset 0 0 0 2px var(--surface)}
+.fchips{display:flex;flex-wrap:wrap;gap:6px}
+.fchips button{min-height:36px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:500 13px var(--f-body);cursor:pointer}
+.fchips button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.fen{display:grid;grid-template-columns:14px minmax(0,1fr);gap:6px 10px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--surface2)}
+.fen i{width:14px;height:14px;border-radius:4px}
+.fen b{display:block}.fen small{color:var(--muted);font-size:12px}
+.fen .acts{grid-column:2;display:flex;gap:6px;flex-wrap:wrap}
+.fen.off{opacity:.6}
+.fdraw{background:rgba(8,24,42,.92);color:#fff;border-radius:10px;padding:10px 12px;display:grid;gap:8px;max-width:min(420px,calc(100vw - 60px));font:500 13px/1.4 var(--f-body);box-shadow:0 2px 10px rgba(0,0,0,.35)}
+.fdraw b{color:var(--accent)}
+.fdraw .inline{gap:6px;flex-wrap:wrap}
+.fdraw button{min-height:40px;padding:0 12px;border-radius:8px;border:0;font:600 13px var(--f-body);cursor:pointer;background:#fff;color:#12202b}
+.fdraw button.go{background:var(--accent);color:var(--accent-ink)}
+.fdraw button:disabled{opacity:.45;cursor:not-allowed}
+.fvtx{width:16px;height:16px;border-radius:50%;background:#fff;border:3px solid var(--c);transform:translate(-50%,-50%);box-sizing:border-box}
+.fvtx.first{width:24px;height:24px;background:var(--c);cursor:pointer}
+.leaflet-container.fdrawing{cursor:crosshair}
+.fname{transform:translate(4px,4px);font:700 13px var(--f-display);white-space:nowrap;text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 2px #fff}
+.leaflet-container.fdrawing .mapbtns{display:none}
+.leaflet-container.fdrawing .leaflet-bottom.leaflet-left{right:0}
+@media (max-width:700px){.fdraw{max-width:none;margin-right:10px!important}}

@@ -23,7 +23,7 @@ const TZ = 'America/Sao_Paulo';
 const when = t => new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: TZ }).replace(',', '');
 const phoneTxt = d => { const m = /^55(\d{2})(\d{4,5})(\d{4})$/.exec(d || ''); return m ? '(' + m[1] + ') ' + m[2] + '-' + m[3] : '+' + d; };
 const say = (sel, text, ok) => { const e = $(sel); e.textContent = text; e.className = 'msg ' + (ok ? 'ok' : 'err'); if (ok) setTimeout(() => { if (e.textContent === text) e.textContent = ''; }, 4000); };
-const KIND = { velocidade: 'Velocidade acima do limite', parada: 'Parada fora do plano', nao_saiu: 'Veículo não saiu' };
+const KIND = { velocidade: 'Velocidade acima do limite', parada: 'Parada fora do plano', nao_saiu: 'Veículo não saiu', cerca: 'Cerca' };
 const STATUS = { enviado: 'Enviado', silencio: 'Horário de silêncio', sem_destino: 'Ninguém na lista', simulacao: 'Simulação enviada' };
 
 let S = null, statusKey = '';
