@@ -33,12 +33,31 @@ const fmtDay = d => d.split('-').reverse().join('/');
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* sem armazenamento */ } } };
 
+/* Hora de Brasília (UTC-3, sem horário de verão) como texto "2026-12-22T08:00", e de volta. */
+const HOUR = 3600000, DAY = 86400000, MAX_RANGE = 3 * DAY;
+const brt = t => new Date(t - 3 * HOUR).toISOString().slice(0, 16);
+const fromBrt = s => Date.parse(s + ':00-03:00');
+const dayOfT = t => brt(t).slice(0, 10);
+const ddmm = d => d.slice(8, 10) + '/' + d.slice(5, 7);
+const WEEK = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+const weekday = d => WEEK[new Date(d + 'T12:00:00Z').getUTCDay()];
+
 const params = new URLSearchParams(location.search);
 const S = {
-  vid: params.get('v') || '', day: params.get('d') || todayBR(), period: 'dia', data: null, A: null,
+  vid: params.get('v') || '', from: 0, to: 0, cmpDay: '', data: null, A: null, C: {},
   lo: 0, hi: 0, t: 0, playing: false, rate: 300, timer: null,
   limit: Math.min(150, Math.max(20, Number(store.get('hist.limite')) || 80)), runs: []
 };
+/* Período da URL: ?de=...&ate=..., ou o antigo ?d=dia (dia inteiro). Sem nada: hoje até agora. */
+{
+  const de = fromBrt(params.get('de') || ''), ate = fromBrt(params.get('ate') || ''), d = params.get('d');
+  if (de && ate && ate > de && ate - de <= MAX_RANGE) { S.from = de; S.to = ate; }
+  else if (/^\d{4}-\d{2}-\d{2}$/.test(d || '')) { S.from = dayStart(d); S.to = Math.min(Date.now(), S.from + DAY - MIN); }
+  else { S.from = dayStart(todayBR()); S.to = Date.now(); }
+}
+const multi = () => dayOfT(S.from) !== dayOfT(S.to);
+/* Com mais de um dia no período, os horários levam a data junto. */
+const tm = t => (multi() ? ddmm(dayOfT(t)) + ' ' : '') + hm(t);
 
 /* ---------------- mapa ---------------- */
 const map = L.map('hmap', { zoomControl: true }).setView([-22.79, -50.2], 11);
@@ -51,16 +70,17 @@ const carTip = L.tooltip({ permanent: true, direction: 'right', offset: [10, 0],
 /* ---------------- dados ---------------- */
 async function load() {
   stop();
-  $('#hday').value = S.day;
+  renderRange();
+  $('#since').textContent = 'Carregando...';
   try {
-    S.data = await api('/api/history?vehicle=' + encodeURIComponent(S.vid) + '&date=' + S.day);
+    S.data = await api('/api/history?vehicle=' + encodeURIComponent(S.vid) + '&from=' + brt(S.from) + '&to=' + brt(S.to));
   } catch (e) { $('#since').textContent = e.message; return; }
   S.vid = S.data.vehicle.id;
-  history.replaceState(null, '', '?v=' + encodeURIComponent(S.vid) + '&d=' + S.day);
-  S.A = Trajeto.analyze(S.data);
+  history.replaceState(null, '', '?v=' + encodeURIComponent(S.vid) + '&de=' + brt(S.from) + '&ate=' + brt(S.to));
+  analyzeAll();
   renderChips();
   $('#since').textContent = S.data.since ? 'Gravando o trajeto desde ' + fmtDay(S.data.since) : 'O trajeto começa a ser gravado com o rastreador ligado';
-  setPeriod(S.period, true);
+  setRange();
   drawStatic();
   const pts = S.A.pts;
   if (pts.length) map.fitBounds(L.latLngBounds(pts.map(p => [p.lat, p.lng])).pad(0.1), { maxZoom: 15 });
@@ -73,20 +93,38 @@ function renderChips() {
     h('i', { style: 'background:' + colorOf(v) }), v.name, v.plate ? h('small', {}, v.plate) : null)));
 }
 
+/* ---------------- análise ---------------- */
+/* O trajeto inteiro do período (paradas, velocidades, números) e, para cada dia, o projetado x realizado daquele dia. */
+function analyzeAll() {
+  const d = S.data, plans = d.plans || [{ day: d.day, plan: d.plan, planSaved: d.planSaved, deliveries: d.deliveries }];
+  S.A = Trajeto.analyze({ points: d.points, depots: d.depots, deliveries: plans.flatMap(p => p.deliveries), plan: null });
+  S.C = {};
+  for (const p of plans) {
+    const a = dayStart(p.day), b = a + DAY;
+    S.C[p.day] = Object.assign(Trajeto.analyze({ points: d.points.filter(x => x[0] >= a && x[0] < b), depots: d.depots, deliveries: p.deliveries, plan: p.plan }), { info: p });
+  }
+  /* Cada parada recebe o "previsto" do plano do seu dia. */
+  for (const s of S.A.stops) {
+    const c = S.C[dayOfT(s.t)], m = c && c.stops.find(x => x.t === s.t);
+    s.planned = !!(m && m.planned); s.planAt = m ? m.planAt : null;
+  }
+  S.A.missed = plans.flatMap(p => S.C[p.day].missed);
+  const days = plans.map(p => p.day);
+  if (!days.includes(S.cmpDay)) S.cmpDay = [...days].reverse().find(x => S.C[x].pts.length || (S.C[x].info.plan)) || days[days.length - 1];
+}
+const cmp = () => S.C[S.cmpDay];
+
 /* ---------------- período e trilha ---------------- */
-function setPeriod(p, keepT) {
-  S.period = p;
-  $$('#period button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.p === p)));
-  const pts = S.A.pts, d0 = dayStart(S.day), noon = d0 + 12 * 3600000;
-  let lo = pts.length ? pts[0].t : d0 + 6 * 3600000, hi = pts.length ? pts[pts.length - 1].t : d0 + 18 * 3600000;
-  if (p === 'manha') hi = Math.min(hi, noon); else if (p === 'tarde') lo = Math.max(lo, noon);
+function setRange() {
+  const pts = S.A.pts;
+  let lo = pts.length ? pts[0].t : S.from, hi = pts.length ? pts[pts.length - 1].t : S.to;
   if (hi <= lo) hi = lo + MIN;
   S.lo = lo; S.hi = hi;
-  S.t = keepT && S.t >= lo && S.t <= hi ? S.t : (S.day === todayBR() ? hi : lo + (hi - lo) * 0.5);
+  S.t = S.to >= Date.now() - 10 * MIN ? hi : lo + (hi - lo) * 0.5;
   if (!pts.length) S.t = lo;
   const seek = $('#seek'); seek.min = lo; seek.max = hi; seek.step = 1000;
-  $('#rangetxt').textContent = 'Linha do tempo · ' + hm(lo) + ' a ' + hm(hi);
-  buildRuns(); drawSpark(); drawStopsTable(); drawCompare(); update();
+  $('#rangetxt').textContent = 'Linha do tempo · ' + tm(lo) + ' a ' + tm(hi);
+  buildRuns(); drawSpark(); drawStopsTable(); drawCmpDays(); drawCompare(); drawStatic(); update();
 }
 const band = v => (v <= 40 ? 0 : v <= 70 ? 1 : v <= S.limit ? 2 : 3);
 /* Trechos seguidos da mesma faixa de velocidade, com o horário de cada ponto. */
@@ -109,7 +147,7 @@ function buildRuns() {
 }
 function drawStatic() {
   gPlan.clearLayers(); gFix.clearLayers();
-  const plan = S.data.plan;
+  const plan = cmp() && cmp().info.plan;
   if (plan && $('#show-plan').checked) {
     if (plan.geometry && plan.geometry.length > 1) L.polyline(plan.geometry, { color: '#3d4b57', weight: 3, opacity: 0.8, dashArray: '8 8' }).addTo(gPlan);
     plan.stops.forEach((p, i) => L.circleMarker([p.lat, p.lng], { radius: 7, weight: 2, color: '#3d4b57', fillColor: '#fff', fillOpacity: 1 }).bindTooltip((i + 1) + '. ' + p.client).addTo(gPlan));
@@ -121,7 +159,7 @@ function drawStatic() {
 function update() {
   const t = S.t, pts = S.A.pts;
   $('#seek').value = t;
-  $('#clock').textContent = pts.length ? hm(t) : '--:--';
+  $('#clock').textContent = pts.length ? tm(t) : '--:--';
   // trilha até t
   const parts = BANDS.map(() => []);
   for (const r of S.runs) {
@@ -151,20 +189,21 @@ function update() {
     if (s.t < S.lo || s.t > S.hi || s.kind === 'deposito') continue;
     const on = s.ignMin > 5, past = s.t <= t;
     L.circleMarker([s.lat, s.lng], { radius: 7, weight: 2, color: on ? '#8a6d00' : '#fff', fillColor: on ? '#f2c200' : '#d92d20', fillOpacity: past ? 1 : 0.35, opacity: past ? 1 : 0.35 })
-      .bindTooltip(s.name + ' · ' + hm(s.t) + ' · ' + dur(s.min)).addTo(gStops);
+      .bindTooltip(s.name + ' · ' + tm(s.t) + ' · ' + dur(s.min)).addTo(gStops);
   }
   // cursor do gráfico e números
   const cx = ((t - S.lo) / (S.hi - S.lo) * 1000).toFixed(1);
   const cur = $('#spark-cur'); if (cur) { cur.setAttribute('x1', cx); cur.setAttribute('x2', cx); }
   const st = Trajeto.stats(pts, S.lo, t, S.limit);
-  $('#sum-h').textContent = S.data.vehicle.name + (pts.length ? ' · até ' + hm(t) : '');
+  $('#sum-h').textContent = S.data.vehicle.name + (pts.length ? ' · até ' + tm(t) : '');
   $('#k-km').replaceChildren(kmTxt(st.km), h('small', {}, 'km'));
   $('#k-vmax').replaceChildren(String(st.vmax), h('small', {}, 'km/h'));
   $('#k-avg').replaceChildren(String(Math.round(st.avg)), h('small', {}, 'km/h'));
   $('#k-alerts').replaceChildren(String(st.alerts), h('small', {}, st.alerts === 1 ? 'vez' : 'vezes'));
   $('#k-moving').textContent = dur(st.moving);
   $('#k-idle').textContent = dur(st.idle);
-  $('#k-trip').textContent = S.A.departAt ? 'Saiu do depósito às ' + hm(S.A.departAt) + (S.A.backAt ? ' · voltou às ' + hm(S.A.backAt) : ' · ainda não voltou') : (pts.length ? 'Não saiu do depósito neste dia.' : 'Sem posições gravadas neste dia.');
+  const C = cmp(), em = multi() ? ' em ' + ddmm(S.cmpDay) : '';
+  $('#k-trip').textContent = C && C.departAt ? 'Saiu do depósito' + em + ' às ' + hm(C.departAt) + (C.backAt ? ' · voltou às ' + hm(C.backAt) : ' · ainda não voltou') : (pts.length ? 'Não saiu do depósito' + (em || ' neste dia') + '.' : 'Sem posições gravadas neste período.');
   $$('#stops tr[data-t]').forEach(tr => { const a = Number(tr.dataset.t), b = Number(tr.dataset.e); tr.classList.toggle('now', t >= a && t <= b); });
   $('#btn-play').textContent = S.playing ? 'Pausar' : (t >= S.hi && pts.length ? 'Repetir' : 'Reproduzir');
   $('#btn-play').disabled = !pts.length;
@@ -195,22 +234,27 @@ function drawStopsTable() {
     const info = dur(s.min) + ' parado · motor ligado ' + s.ignMin + ' min';
     const color = s.kind === 'deposito' ? '#12202b' : s.ignMin > 5 ? '#f2c200' : '#d92d20';
     rows.push(h('tr', { 'data-t': s.t, 'data-e': s.end },
-      h('td', {}, h('button', { type: 'button', class: 'tbtn', onclick: () => { stop(); S.t = s.t + 1000; update(); } }, hm(s.t))),
+      h('td', {}, h('button', { type: 'button', class: 'tbtn', onclick: () => { stop(); S.t = s.t + 1000; update(); } }, tm(s.t))),
       h('td', {}, h('span', {}, h('i', { class: 'dot', style: 'background:' + color }), s.name), h('span', { class: 'sub' }, info)),
       h('td', { class: 'nm' }, s.kind === 'cliente' && s.planned ? (s.planAt ? hm(s.planAt) : '—') : s.kind === 'deposito' ? '—' : 'fora do plano'),
       s.kind === 'cliente' && s.planned ? diffCell(s.t, s.planAt) : h('td', { class: 'nm even' }, '—')));
   }
   for (const p of A.missed) {
-    if (p.planAt && (p.planAt < S.lo || p.planAt > S.hi) && S.period !== 'dia') continue;
     rows.push(h('tr', {}, h('td', { class: 'nm even' }, '—'),
       h('td', {}, h('span', {}, h('i', { class: 'dot', style: 'background:#fff;border:2px solid #3d4b57' }), p.client + (p.code ? ' (' + p.code + ')' : '')), h('span', { class: 'sub' }, p.status === 'nao_entregue' ? 'Não entregue' : 'Ainda não passou neste cliente')),
-      h('td', { class: 'nm' }, p.planAt ? hm(p.planAt) : '—'), h('td', { class: 'nm even' }, '—')));
+      h('td', { class: 'nm' }, p.planAt ? tm(p.planAt) : '—'), h('td', { class: 'nm even' }, '—')));
   }
   $('#stops-h').textContent = 'Paradas (' + shown.filter(s => s.kind !== 'deposito').length + ')';
-  $('#stops').replaceChildren(...(rows.length ? rows : [h('tr', {}, h('td', { colspan: 4, class: 'empty' }, S.A.pts.length ? 'Nenhuma parada de 3 min ou mais neste período.' : 'Sem posições gravadas neste dia.'))]));
+  $('#stops').replaceChildren(...(rows.length ? rows : [h('tr', {}, h('td', { colspan: 4, class: 'empty' }, S.A.pts.length ? 'Nenhuma parada de 3 min ou mais neste período.' : 'Sem posições gravadas neste período.'))]));
+}
+/* Período com mais de um dia: um botão por dia para o projetado x realizado. */
+function drawCmpDays() {
+  const box = $('#cmpdays'), days = Object.keys(S.C);
+  box.hidden = days.length < 2;
+  box.replaceChildren(...(days.length < 2 ? [] : days.map(d => h('button', { type: 'button', 'aria-pressed': String(d === S.cmpDay), onclick: () => { S.cmpDay = d; drawCmpDays(); drawCompare(); drawStatic(); update(); } }, weekday(d) + ' ' + ddmm(d)))));
 }
 function drawCompare() {
-  const A = S.A, plan = S.data.plan, rows = [];
+  const A = cmp(), plan = A.info.plan, rows = [];
   const row = (label, p, r, d) => rows.push(h('tr', {}, h('th', { scope: 'row', style: 'font-weight:500' }, label), h('td', { class: 'nm', style: 'color:var(--muted)' }, p), h('td', { class: 'nm' }, r), d));
   const kmDiff = A.realKm != null && A.plannedKm != null ? A.realKm - A.plannedKm : null;
   row('Distância', A.plannedKm != null ? kmTxt(A.plannedKm) + ' km' : '—', A.realKm != null ? kmTxt(A.realKm) + ' km' : '—',
@@ -224,7 +268,7 @@ function drawCompare() {
   row('Paradas fora do plano', '0', String(A.extra), h('td', { class: 'nm ' + (A.extra ? 'late' : 'even') }, A.extra ? '+' + A.extra : '0'));
   $('#cmp').replaceChildren(...rows);
   $('#plan-note').textContent = !plan ? 'Sem rota planejada para este veículo neste dia.'
-    : S.data.planSaved ? 'Projetado: a rota do painel como estava quando o veículo saiu do depósito.'
+    : A.info.planSaved ? 'Projetado: a rota do painel como estava quando o veículo saiu do depósito.'
     : 'Projetado: a rota atual do painel (ela fica guardada quando o veículo sai do depósito).';
 }
 
@@ -244,8 +288,55 @@ reduceMotion.addEventListener('change', () => { if (reduceMotion.matches && S.pl
 $('#btn-play').addEventListener('click', () => (S.playing ? stop() : play()));
 $('#seek').addEventListener('input', e => { S.t = Number(e.target.value); update(); });
 $$('#rates button').forEach(b => b.addEventListener('click', () => { S.rate = Number(b.dataset.r); $$('#rates button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); }));
-$$('#period button').forEach(b => b.addEventListener('click', () => { stop(); setPeriod(b.dataset.p); }));
-$('#hday').addEventListener('change', e => { if (/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) { S.day = e.target.value; load(); } });
+/* ---------------- escolha do período ---------------- */
+function renderRange() {
+  $('#r-de').textContent = ddmm(dayOfT(S.from)) + ' ' + hm(S.from);
+  $('#r-ate').textContent = ddmm(dayOfT(S.to)) + ' ' + hm(S.to);
+}
+function openRange(on) {
+  $('#rpanel').hidden = !on; $('#rangebtn').setAttribute('aria-expanded', String(on));
+  if (on) { const a = brt(S.from), b = brt(S.to); $('#f-dde').value = a.slice(0, 10); $('#f-hde').value = a.slice(11); $('#f-date').value = b.slice(0, 10); $('#f-hate').value = b.slice(11); checkRange(); }
+}
+function readRange() {
+  const a = $('#f-dde').value, b = $('#f-date').value;
+  return [a ? fromBrt(a + 'T' + ($('#f-hde').value || '00:00')) : NaN, b ? fromBrt(b + 'T' + ($('#f-hate').value || '23:59')) : NaN];
+}
+function checkRange() {
+  const [a, b] = readRange(), m = $('#rmsg');
+  let ok = true, txt;
+  if (!a || !b || isNaN(a) || isNaN(b)) { txt = 'Preencha as duas datas.'; ok = false; }
+  else if (b <= a) { txt = 'O "Até" precisa ser depois do "De".'; ok = false; }
+  else if (b - a > MAX_RANGE) { txt = 'O período pode ter no máximo 3 dias. Esse tem ' + ((b - a) / DAY).toFixed(1).replace('.', ',') + ' dias.'; ok = false; }
+  else if (b > Date.now()) txt = 'O "Até" está no futuro: mostra até agora.';
+  else { const hrs = (b - a) / HOUR; txt = 'Período de ' + (hrs < 48 ? Math.round(hrs) + ' h' : (hrs / 24).toFixed(1).replace('.', ',') + ' dias') + '.'; }
+  m.textContent = txt; m.classList.toggle('err', !ok); $('#rapply').disabled = !ok;
+  return ok;
+}
+function applyRange() {
+  if (!checkRange()) return;
+  const [a, b] = readRange();
+  S.from = a; S.to = Math.min(b, Date.now());
+  if (S.to <= S.from) S.to = S.from + MIN;
+  openRange(false); load();
+}
+const PRESETS = {
+  hoje: () => { const d = dayStart(todayBR()); return [d, Date.now()]; },
+  ontem: () => { const d = dayStart(todayBR()) - DAY; return [d, d + DAY - MIN]; },
+  exp: () => { const d = dayStart(todayBR()); return [d + 8 * HOUR, Math.min(Date.now(), d + 17.5 * HOUR)]; },
+  manha: () => { const d = dayStart(todayBR()); return [d + 6 * HOUR, Math.min(Date.now(), d + 12 * HOUR)]; },
+  tarde: () => { const d = dayStart(todayBR()); return [d + 12 * HOUR, Math.min(Date.now(), d + 18 * HOUR)]; },
+  h24: () => [Date.now() - DAY, Date.now()],
+  d3: () => [Date.now() - MAX_RANGE + MIN, Date.now()]
+};
+$$('#rpresets button').forEach(b => b.addEventListener('click', () => {
+  const [a, z] = PRESETS[b.dataset.p]();
+  if (z <= a) { $('#rmsg').textContent = 'Esse horário ainda não começou hoje.'; return; }
+  S.from = Math.floor(a / MIN) * MIN; S.to = Math.floor(z / MIN) * MIN; openRange(false); load();
+}));
+$('#rangebtn').addEventListener('click', () => openRange($('#rpanel').hidden));
+$('#rclose').addEventListener('click', () => openRange(false));
+$('#rapply').addEventListener('click', applyRange);
+['#f-dde', '#f-hde', '#f-date', '#f-hate'].forEach(s => $(s).addEventListener('input', checkRange));
 $('#show-stops').addEventListener('change', update);
 $('#show-plan').addEventListener('change', drawStatic);
 $('#limit').value = S.limit;

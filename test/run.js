@@ -717,6 +717,19 @@ const fetch = async (url, opt = {}) => {
         fs.writeFileSync(path.join(adir, 'historico', 'pos-TKH3I61-2026-01-06.jsonl'), lines.join('\n') + '\n');
         const c0 = fake.matchCalls, hl = (await ac('GET', '/api/history?vehicle=' + av.id + '&date=2026-01-06')).body;
         assert.ok(fake.matchCalls - c0 >= 3, 'em partes'); assert.ok(hl.points.slice(1, 26).every(p => p[1] === -22.6999), 'todos os pontos andando encaixados');
+        // período de dia e hora a dia e hora, atravessando a meia-noite
+        const at = s => Date.parse(s + ':00-03:00'), pl = (t, lng) => JSON.stringify([at(t), -22.70, lng, 0, 1]);
+        fs.writeFileSync(path.join(adir, 'historico', 'pos-TKH3I61-2026-01-07.jsonl'), [pl('2026-01-07T22:00', -50.1), pl('2026-01-07T23:30', -50.1), pl('2026-01-07T23:50', -50.1)].join('\n') + '\n');
+        fs.writeFileSync(path.join(adir, 'historico', 'pos-TKH3I61-2026-01-08.jsonl'), [pl('2026-01-08T00:10', -50.1), pl('2026-01-08T01:00', -50.1), pl('2026-01-08T03:00', -50.1)].join('\n') + '\n');
+        const hr = (await ac('GET', '/api/history?vehicle=' + av.id + '&from=2026-01-07T23:00&to=2026-01-08T01:00')).body;
+        assert.deepStrictEqual(hr.days, ['2026-01-07', '2026-01-08']); assert.strictEqual(hr.plans.length, 2);
+        assert.deepStrictEqual(hr.points.map(p => p[0]), [at('2026-01-07T23:30'), at('2026-01-07T23:50'), at('2026-01-08T00:10'), at('2026-01-08T01:00')], 'só os pontos do período, dos dois dias, em ordem');
+        const bad = q => ac('GET', '/api/history?vehicle=' + av.id + q).then(r => r.status);
+        assert.strictEqual(await bad('&from=2026-01-01T00:00&to=2026-01-04T00:02'), 400, 'mais de 3 dias');
+        assert.strictEqual(await bad('&from=2026-01-05T10:00&to=2026-01-05T09:00'), 400, 'fim antes do início');
+        assert.strictEqual(await bad('&from=ontem&to=2026-01-05T09:00'), 400, 'formato inválido');
+        assert.strictEqual(await bad('&from=2026-01-02T08:00&to=2026-01-05T08:00'), 200, '3 dias certinhos');
+        ok('histórico: período de dia e hora até dia e hora, no máximo 3 dias');
       } ok('histórico: grava as posições e guarda o plano quando o veículo sai do depósito');
       {
         const w0 = (await ac('GET', '/api/whatsapp')).body; assert.strictEqual(w0.status, 'desligado'); assert.strictEqual(w0.config.speed.limit, 80);
