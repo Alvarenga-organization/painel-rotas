@@ -152,6 +152,8 @@ const fetch = async (url, opt = {}) => {
     for (const [m, p] of [['GET', '/api/state'], ['GET', '/api/events'], ['GET', '/api/users'], ['POST', '/api/plan'], ['GET', '/api/driver/' + 'a'.repeat(24)]]) assert.strictEqual((await rawFetch(base + p, { method: m })).status, 401, p);
     for (const p of ['/', '/app.js', '/m/' + 'a'.repeat(24), '/motorista.html']) { const x = await rawFetch(base + p, { redirect: 'manual' }); assert.strictEqual(x.status, 302, p); assert.match(x.headers.get('location'), /^\/login/); }
     assert.strictEqual((await rawFetch(base + '/login')).status, 200); ok('sem login não abre nada');
+    for (const f of ['/favicon.svg', '/favicon.ico', '/apple-touch-icon.png', '/manifest.webmanifest']) { const fr = await rawFetch(base + f); assert.strictEqual(fr.status, 200, f); }
+    assert.strictEqual((await rawFetch(base + '/style.css', { redirect: 'manual' })).status, 302, 'só a marca abre sem login'); ok('ícones da marca abrem sem login');
     assert.strictEqual((await loginAt(base, 'Chefe', 'errada')).status, 401); assert.strictEqual((await loginAt(base, 'ninguem', 'errada')).status, 401); ok('senha errada é recusada');
     assert.strictEqual((await call('GET', '/api/state')).status, 200); ok('senha certa entra');
     const l1 = await loginAt(base, ' chéfe', 'segredo-teste'); assert.strictEqual(l1.status, 200); assert.strictEqual(l1.body.home, '/'); assert.match(l1.raw, /HttpOnly; SameSite=Lax; Max-Age=604800$/);
@@ -159,7 +161,7 @@ const fetch = async (url, opt = {}) => {
     assert.strictEqual((await loginAt(base, 'Ana', 'senha-da-ana')).status, 403); ok('motorista sem veículo cadastrado não entra');
     const trav = await fetch(base + '/..%2fserver.js', { headers: auth }); assert.notStrictEqual(trav.status, 200); ok('bloqueia acesso fora da pasta pública');
     const hdr = await fetch(base + '/', { headers: auth }); assert.notStrictEqual(hdr.headers.get('referrer-policy'), 'no-referrer'); ok('envia o referenciador exigido pelos mapas do OpenStreetMap');
-    const idx = await call('GET', '/'); assert.strictEqual(idx.status, 200); assert.match(idx.body, /Painel de Rotas/); ok('serve a página inicial');
+    const idx = await call('GET', '/'); assert.strictEqual(idx.status, 200); assert.match(idx.body, /RASTRO/); ok('serve a página inicial');
 
     let r = await call('PUT', '/api/settings', { depotAddress: 'Av. Central, 100, Centro', suffix: 'Contagem - MG' });
     assert.strictEqual(r.status, 200); assert.ok(r.body.depot && Math.abs(r.body.depot.lat + 19.9) < 0.2); ok('depósito localizado');

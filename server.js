@@ -1220,7 +1220,7 @@ async function whatsappApi(req, res, p, m) {
     const cfg = wppCfg();
     if (wpp.status().status !== 'conectado') throw new HttpError(400, 'Conecte o número antes de testar.');
     if (!cfg.recipients.length) throw new HttpError(400, 'Adicione pelo menos uma pessoa na lista.');
-    for (const r of cfg.recipients) wpp.send(r.phone, '*Teste do Painel de Rotas*\nOs alertas estão chegando neste número.');
+    for (const r of cfg.recipients) wpp.send(r.phone, '*Teste do Rastro*\nOs alertas estão chegando neste número.');
     return json(res, 200, { ok: true, count: cfg.recipients.length });
   }
   throw new HttpError(404, 'Não encontrado.');
@@ -2248,7 +2248,8 @@ async function satTile(res, p) {
 }
 
 /* ---------------- arquivos estáticos ---------------- */
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const BRAND_FILES = new Set(['/favicon.svg', '/favicon.png', '/favicon.ico', '/apple-touch-icon.png', '/manifest.webmanifest', '/marca/icone.svg', '/marca/icone-512.png']);
+const MIME = { '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 function sendFile(res, rel) {
   const file = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) throw new HttpError(404, 'Não encontrado.');
@@ -2271,6 +2272,8 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/logout' && req.method === 'POST') { if (ses) { delete db.sessions[ses.key]; persist(); } return jsonCookie(res, Users.setCookie(req, '', 0), { ok: true }); }
     const home = ses ? homeOf(ses.user) : '';
     if (p === '/login' && req.method === 'GET') return home ? go(home) : sendFile(res, 'login.html');
+    /* Marca (ícones da aba e do celular): aberta, porque a tela de login e o navegador pedem antes de entrar. */
+    if (req.method === 'GET' && BRAND_FILES.has(p)) return sendFile(res, p === '/favicon.ico' ? 'favicon.png' : p.slice(1));
     /* Sem login não abre nada: nem o painel, nem o link do motorista, nem os arquivos. */
     if (!ses) {
       if (p.startsWith('/api/')) return json(res, 401, { error: 'Seu acesso terminou. Entre de novo.', login: true });

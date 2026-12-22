@@ -242,3 +242,15 @@ body.readonly .edit{display:none!important}
 .crow{display:grid;gap:8px;padding:12px 0;border-top:1px solid var(--line)}
 .cacts{display:flex;flex-wrap:wrap;gap:6px}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* Marca Rastro: o r com passado (tracejado), agora (contínuo + ponto) e próximo (pontilhado até o alvo) */
+:root{--mk-now:#08182a;--mk-past:#8ba0b1;--mk-acc:#0a9fb2}
+@media (prefers-color-scheme: dark){:root{--mk-now:#eaf6f8;--mk-past:#5f7d95;--mk-acc:#36d6e7}}
+.logo{display:inline-flex;align-items:center;gap:10px;margin:0;color:var(--ink);text-decoration:none}
+.logo .mark{width:44px;height:34px;flex:none}
+.logo .wm{font:500 19px/1 'Unbounded',var(--f-display);letter-spacing:.14em}
+.mark path,.mark circle{fill:none;stroke-linecap:round}
+.mark .mk-past{stroke:var(--mk-past);stroke-width:15;stroke-dasharray:1 22}
+.mark .mk-now{stroke:var(--mk-now);stroke-width:15}
+.mark .mk-dot{fill:var(--mk-acc);stroke:none}
+.mark .mk-next{stroke:var(--mk-acc);stroke-width:5;stroke-dasharray:1 9}
+.mark .mk-ring{stroke:var(--mk-acc);stroke-width:5}
