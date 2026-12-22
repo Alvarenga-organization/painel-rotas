@@ -119,7 +119,7 @@ function ticker(events) {
   let unit = html;
   for (let i = 0; i < 8 && tk.scrollWidth < w; i++) { unit += html; tk.innerHTML = unit; }
   tk.innerHTML = unit + unit;
-  tk.style.setProperty('--dur', Math.max(25, tk.scrollWidth / 2 / 90) + 's');
+  tk.style.setProperty('--dur', Math.max(35, tk.scrollWidth / 2 / 60) + 's'); /* 60 px por segundo */
   tk.className = 'roll';
 }
 
