@@ -26,6 +26,7 @@
       <h1 class="logo"><svg class="mark" viewBox="0 0 210 160" aria-hidden="true"><path class="mk-past" d="M34 150V100"/><path class="mk-now" d="M34 100V82c0-32 22-48 54-48h16"/><circle class="mk-dot" cx="122" cy="34" r="16"/><path class="mk-next" d="M150 34h26"/><circle class="mk-ring" cx="194" cy="34" r="10"/></svg><span class="wm">RASTRO</span></h1>
       <span class="conn" id="conn" data-s="wait"><i></i><span id="connt">Conectando…</span></span>
       <span class="me"><b id="who"></b><span class="chip" id="rochip" hidden>Só consulta</span><a class="btn small" href="/historico.html">Histórico dos veículos</a><a class="btn small edit" href="/alertas.html">Alertas no WhatsApp</a><a class="btn small edit" href="/telas.html">Tela de TV</a><button class="btn small" id="btn-logout" type="button">Sair</button></span>
+      <button class="mbtn" id="btn-menu" type="button" aria-label="Menu" aria-haspopup="dialog" aria-controls="msheet" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     </div>
     <dl class="kpis" id="kpis"></dl>
   </header>
@@ -37,7 +38,7 @@
         <div class="daynav" role="group" aria-label="Dia em operação">
           <button class="btn small" id="day-prev" type="button" aria-label="Dia anterior">◀</button>
           <label class="daylbl" for="opday">Dia em operação</label>
-          <input type="date" id="opday" required>
+          <span class="dpick"><span class="dtxt" id="opday-txt" aria-hidden="true"><small>Dia em operação</small><b></b></span><input type="date" id="opday" required></span>
           <button class="btn small" id="day-next" type="button" aria-label="Dia seguinte">▶</button>
           <button class="btn small" id="day-today" type="button">Hoje</button>
         </div>
@@ -46,6 +47,7 @@
         <button class="linkbtn" id="late" type="button" hidden></button>
       </div>
       <div id="map" role="application" aria-label="Mapa"></div>
+      <div class="vchips" id="vchips" aria-label="Veículos"></div>
     </section>
 
     <aside class="side">
@@ -312,6 +314,15 @@
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
 
+<div class="msheet-bg" id="msheet-bg" hidden></div>
+<div class="msheet" id="msheet" role="dialog" aria-modal="true" aria-label="Menu" hidden>
+  <div class="grab" aria-hidden="true"></div>
+  <div class="mwho"><span class="av" id="m-av" aria-hidden="true"></span><span><b id="m-who"></b><small id="m-role"></small></span></div>
+  <a href="/historico.html">Histórico dos veículos<span aria-hidden="true">›</span></a>
+  <a class="edit" href="/alertas.html">Alertas no WhatsApp<span aria-hidden="true">›</span></a>
+  <a class="edit" href="/telas.html">Tela de TV<span aria-hidden="true">›</span></a>
+  <button class="out" id="m-logout" type="button">Sair</button>
+</div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="/clean.js"></script>
