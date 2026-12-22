@@ -228,7 +228,7 @@ body.readonly .edit{display:none!important}
 /* mapa ou satélite */
 .basectl{display:flex;background:#fff;border-radius:8px;box-shadow:0 1px 5px rgba(0,0,0,.4);overflow:hidden}
 .basectl button{min-height:36px;padding:6px 12px;border:0;background:none;color:#12202b;font:600 13px var(--f-body);cursor:pointer}
-.basectl button[aria-pressed=true]{background:#1456d6;color:#fff}
+.basectl button[aria-pressed=true]{background:#36d6e7;color:#08182a}
 .basectl button:focus-visible{outline-offset:-3px}
 /* satélite: foto mais viva; os nomes vêm escuros da TomTom, então são invertidos para branco com contorno preto */
 .sat-img{filter:contrast(1.08) saturate(1.1) brightness(1.06)}
