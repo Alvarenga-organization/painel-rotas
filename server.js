@@ -14,6 +14,8 @@ const A3 = require('./rastreador.js');
 const Plan = require('./planejamento.js');
 const Users = require('./usuarios.js');
 const History = require('./historico.js');
+const WhatsApp = require('./whatsapp.js');
+const Alerts = require('./alertas.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -72,6 +74,9 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const store = createStore(DATA_DIR);
 /* Pontos do rastreador e plano de cada dia, fora do estado do painel. */
 const hist = History.createHistory({ pool: store.pool || null, dataDir: DATA_DIR, keepDays: process.env.HISTORICO_DIAS });
+/* Alertas pelo WhatsApp (número próprio, conexão não oficial). Configuração em db.whatsapp, fora do estado enviado às páginas. */
+const wpp = WhatsApp.createWhatsApp({ pool: store.pool || null, dataDir: DATA_DIR });
+const alerts = Alerts.createAlerts();
 const emptyDb = () => ({ vehicles: [], deliveries: [], clients: [], cepcache: {}, depots: [], loadDepots: {}, settings: { suffix: '' }, routes: {}, summary: null, geocache: {}, users: [], sessions: {} });
 let db = emptyDb();
 /* Grava no máximo uma vez a cada store.delayMs; alterações feitas durante a gravação geram outra em seguida. */
@@ -1140,6 +1145,67 @@ function deliveryFix(v) {
   return null;
 }
 let lastTrackers = null;
+/* ---------------- alertas ---------------- */
+const wppCfg = () => (db.whatsapp = Alerts.cleanConfig(null, db.whatsapp));
+function dispatch(list) {
+  if (!list.length) return;
+  const cfg = wppCfg(), now = Date.now(), quiet = Alerts.inQuiet(cfg, now);
+  for (const a of list) {
+    let sent = 0;
+    if (!quiet) for (const r of cfg.recipients) if (wpp.send(r.phone, a.text)) sent++;
+    const v = db.vehicles.find(x => x.id === a.vehicleId);
+    (db.alertLog = db.alertLog || []).unshift({ at: a.at, kind: a.kind, vehicle: v ? v.name : '', detail: a.detail, status: quiet ? 'silencio' : sent ? 'enviado' : 'sem_destino' });
+  }
+  db.alertLog.length = Math.min(db.alertLog.length, 100);
+  persist();
+}
+function alertPosition(v, rec) {
+  try {
+    const cfg = wppCfg(), t = today();
+    const dels = db.deliveries.filter(d => d.vehicleId === v.id && d.date === t);
+    dispatch(alerts.onPosition(cfg, v, rec, { depots: db.depots, deliveries: dels }, Date.now()));
+  } catch (e) { console.error('Alertas: ' + e.message); }
+}
+setInterval(() => {
+  try {
+    if (!A3_TOKEN) return;
+    const t = today();
+    const list = db.vehicles.filter(v => v.active !== false && A3.plateKey(v.plate) && v.tracker && Date.now() - v.tracker.at < 3 * 3600000)
+      .map(v => ({ vehicle: v, departed: v.outDay === t, deliveries: db.deliveries.filter(d => d.vehicleId === v.id && d.date === t && d.order > 0).length }));
+    dispatch(alerts.onMinute(wppCfg(), list, Date.now()));
+  } catch (e) { console.error('Alertas: ' + e.message); }
+}, 60000).unref();
+async function whatsappApi(req, res, p, m) {
+  if (p === '/api/whatsapp' && m === 'GET') {
+    const st = wpp.status();
+    let qr = '';
+    if (st.qr) qr = await (await import('qrcode')).default.toDataURL(st.qr, { margin: 1, width: 320 });
+    return json(res, 200, { status: st.status, me: st.me, since: st.since, error: st.error, pending: st.pending, qr, config: wppCfg(), log: (db.alertLog || []).slice(0, 30) });
+  }
+  if (p === '/api/whatsapp/connect' && m === 'POST') { wpp.start().catch(e => console.error('WhatsApp: ' + e.message)); return json(res, 200, { ok: true }); }
+  if (p === '/api/whatsapp/logout' && m === 'POST') { await wpp.logout(); return json(res, 200, { ok: true }); }
+  if (p === '/api/whatsapp/config' && m === 'PUT') {
+    const b = await readBody(req, 8000);
+    if (b.recipients !== undefined) {
+      if (!Array.isArray(b.recipients) || b.recipients.length > 10) throw new HttpError(400, 'Até 10 pessoas na lista.');
+      b.recipients = b.recipients.map(r => ({ name: str(r && r.name, 40), phone: WhatsApp.normPhone(r && r.phone) }));
+      if (b.recipients.some(r => !r.phone)) throw new HttpError(400, 'Número inválido. Use DDD e número, ex.: (18) 99999-9999.');
+      if (new Set(b.recipients.map(r => r.phone)).size !== b.recipients.length) throw new HttpError(400, 'Esse número já está na lista.');
+    }
+    db.whatsapp = Alerts.cleanConfig(b, wppCfg());
+    persist();
+    return json(res, 200, db.whatsapp);
+  }
+  if (p === '/api/whatsapp/test' && m === 'POST') {
+    const cfg = wppCfg();
+    if (wpp.status().status !== 'conectado') throw new HttpError(400, 'Conecte o número antes de testar.');
+    if (!cfg.recipients.length) throw new HttpError(400, 'Adicione pelo menos uma pessoa na lista.');
+    for (const r of cfg.recipients) wpp.send(r.phone, '*Teste do Painel de Rotas*\nOs alertas estão chegando neste número.');
+    return json(res, 200, { ok: true, count: cfg.recipients.length });
+  }
+  throw new HttpError(404, 'Não encontrado.');
+}
+
 /* ---------------- histórico: posições gravadas e o plano do dia (projetado x realizado) ---------------- */
 const lastPoint = new Map();
 function recordPoint(v, rec) {
@@ -1195,6 +1261,7 @@ function applyTrackers() {
   for (const v of db.vehicles) {
     const rec = lastTrackers.recs.get(A3.plateKey(v.plate));
     if (rec) {
+      if (!v.tracker || v.tracker.at !== rec.at || v.tracker.lat !== rec.lat) alertPosition(v, rec);
       recordPoint(v, rec);
       v.tracker = { ...rec, seen: lastTrackers.at };
       /* Saída do depósito: visto no depósito hoje e depois fora dele. Voltou, zera. */
@@ -1610,6 +1677,7 @@ async function adminApi(req, res, url, p, ses) {
   /* Consulta: só estas leituras. Qualquer outra coisa, inclusive o que for criado no futuro, é recusada. */
   if (viewer && !(m === 'GET' && VIEWER_READS.includes(p))) throw new HttpError(403, 'Seu acesso é só para consulta.');
   if (p === '/api/users' || p.startsWith('/api/users/')) return usersApi(req, res, p, ses);
+  if (p === '/api/whatsapp' || p.startsWith('/api/whatsapp/')) return whatsappApi(req, res, p, m);
   let mm;
   if (p === '/api/events' && m === 'GET') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -2249,5 +2317,6 @@ function keepAwake() {
     resumePending();
     if (A3_TOKEN) pollTrackers();
     keepAwake();
+    wpp.resume().catch(e => console.error('WhatsApp: não reconectou (' + e.message + ').'));
   });
 })();

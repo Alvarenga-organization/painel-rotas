@@ -1,0 +1,95 @@
+'use strict';
+/*
+ * Regras dos alertas (velocidade, parada fora do plano, veículo que não saiu) e o texto das mensagens.
+ * Não envia nada: devolve os alertas para o servidor colocar na fila do WhatsApp.
+ */
+const R = Math.PI / 180;
+const km = (a, b) => { const dLat = (b.lat - a.lat) * R, dLng = (b.lng - a.lng) * R; const s = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * R) * Math.cos(b.lat * R) * Math.sin(dLng / 2) ** 2; return 2 * 6371 * Math.asin(Math.sqrt(s)); };
+const MIN = 60000;
+const SPEED_EVERY_MIN = 15;     // no máximo um alerta de velocidade por veículo a cada 15 min
+const STOP_RADIUS_KM = 0.15;    // parado = não saiu de um raio de 150 m
+const DEPOT_KM = 0.3, CLIENT_KM = 0.25;
+const FRESH_MIN = 5;            // posição mais velha que isso não gera alerta
+
+function defaults() {
+  return {
+    recipients: [],
+    speed: { on: true, limit: 80 },
+    stop: { on: true, min: 15 },
+    depart: { on: true, time: '08:30' },
+    quiet: { on: true, from: '06:00', to: '21:00' }
+  };
+}
+const hhmm = s => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || '')); return m && +m[1] < 24 && +m[2] < 60 ? String(+m[1]).padStart(2, '0') + ':' + m[2] : null; };
+const clampInt = (v, lo, hi, def) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def; };
+/* Junta o que veio da página com o que já existe, validando cada campo. */
+function cleanConfig(b, old) {
+  const d = { ...defaults(), ...(old || {}) }, o = b || {};
+  const pick = (k, f) => ({ ...d[k], ...(o[k] ? f(o[k], d[k]) : {}) });
+  return {
+    recipients: Array.isArray(o.recipients) ? o.recipients : d.recipients,
+    speed: pick('speed', (x, p) => ({ on: x.on !== undefined ? !!x.on : p.on, limit: clampInt(x.limit, 30, 150, p.limit) })),
+    stop: pick('stop', (x, p) => ({ on: x.on !== undefined ? !!x.on : p.on, min: clampInt(x.min, 5, 240, p.min) })),
+    depart: pick('depart', (x, p) => ({ on: x.on !== undefined ? !!x.on : p.on, time: hhmm(x.time) || p.time })),
+    quiet: pick('quiet', (x, p) => ({ on: x.on !== undefined ? !!x.on : p.on, from: hhmm(x.from) || p.from, to: hhmm(x.to) || p.to }))
+  };
+}
+/* Hora de Brasília "HH:MM" e dia da semana (0 = domingo) de um instante. */
+function local(t) { const d = new Date(t - 3 * 3600000); return { hm: d.toISOString().slice(11, 16), wd: d.getUTCDay(), day: d.toISOString().slice(0, 10) }; }
+function inQuiet(cfg, t) {
+  if (!cfg.quiet || !cfg.quiet.on) return false;
+  const h = local(t).hm, a = cfg.quiet.from, b = cfg.quiet.to;
+  return a <= b ? !(h >= a && h < b) : !(h >= a || h < b);
+}
+const mapLink = p => 'https://maps.google.com/?q=' + p.lat.toFixed(5) + ',' + p.lng.toFixed(5);
+const vname = v => v.name + (v.plate ? ' (' + v.plate + ')' : '');
+
+function createAlerts() {
+  const state = new Map();   // veículo -> { speedAt, stop: { lat, lng, t, ign, sent } }
+  const departSent = new Set();
+  const get = id => { if (!state.has(id)) state.set(id, {}); return state.get(id); };
+
+  /* Chamado a cada posição nova do rastreador. ctx: { depots, deliveries (do veículo, no dia) } */
+  function onPosition(cfg, v, rec, ctx, now) {
+    const out = [];
+    if (!rec || now - rec.at > FRESH_MIN * MIN) return out;
+    const s = get(v.id), p = { lat: rec.lat, lng: rec.lng };
+    const hm = new Date(rec.at - 3 * 3600000).toISOString().slice(11, 16);
+    if (cfg.speed.on && rec.speed > cfg.speed.limit && (!s.speedAt || rec.at - s.speedAt >= SPEED_EVERY_MIN * MIN)) {
+      s.speedAt = rec.at;
+      out.push({ kind: 'velocidade', vehicleId: v.id, at: rec.at, detail: rec.speed + ' km/h',
+        text: '*Velocidade acima do limite*\n' + vname(v) + '\n' + rec.speed + ' km/h às ' + hm + ', limite ' + cfg.speed.limit + ' km/h' + (rec.address ? '\n' + rec.address : '') + '\nVer no mapa: ' + mapLink(p) });
+    }
+    /* Parada: mesma área, velocidade zero. Recomeça quando anda ou sai do raio. */
+    if (rec.speed > 3 || !s.stop || km(s.stop, p) > STOP_RADIUS_KM) s.stop = rec.speed > 3 ? null : { ...p, t: rec.at, sent: false };
+    if (s.stop) s.stop.ign = rec.ignition;
+    if (cfg.stop.on && s.stop && !s.stop.sent && rec.at - s.stop.t >= cfg.stop.min * MIN) {
+      const nearDepot = (ctx.depots || []).some(d => km(d, s.stop) <= DEPOT_KM);
+      const nearClient = (ctx.deliveries || []).some(d => Number.isFinite(d.lat) && km(d, s.stop) <= CLIENT_KM);
+      s.stop.sent = true;
+      if (!nearDepot && !nearClient) {
+        const since = new Date(s.stop.t - 3 * 3600000).toISOString().slice(11, 16), mins = Math.round((rec.at - s.stop.t) / MIN);
+        out.push({ kind: 'parada', vehicleId: v.id, at: rec.at, detail: 'Parado há ' + mins + ' min',
+          text: '*Parada fora do plano*\n' + vname(v) + '\nParado há ' + mins + ' min, desde ' + since + '\nLonge do depósito e dos clientes do dia\nMotor ' + (rec.ignition ? 'ligado' : 'desligado') + (rec.address ? '\n' + rec.address : '') + '\nVer no mapa: ' + mapLink(s.stop) });
+      }
+    }
+    return out;
+  }
+  /* Chamado a cada minuto. list: [{ vehicle, departed, deliveries }] dos veículos com entregas hoje. */
+  function onMinute(cfg, list, now) {
+    const out = [], L = local(now);
+    if (!cfg.depart.on || L.wd === 0 || L.hm < cfg.depart.time) return out;
+    for (const x of list) {
+      const key = x.vehicle.id + '@' + L.day;
+      if (departSent.has(key) || x.departed || !x.deliveries) continue;
+      departSent.add(key);
+      out.push({ kind: 'nao_saiu', vehicleId: x.vehicle.id, at: now, detail: x.deliveries + ' entregas',
+        text: '*Veículo não saiu*\n' + vname(x.vehicle) + '\nAinda no depósito às ' + cfg.depart.time + '\n' + x.deliveries + (x.deliveries === 1 ? ' entrega programada' : ' entregas programadas') + ' para hoje' });
+    }
+    if (departSent.size > 500) departSent.clear();
+    return out;
+  }
+  return { onPosition, onMinute };
+}
+
+module.exports = { createAlerts, cleanConfig, defaults, inQuiet, local };

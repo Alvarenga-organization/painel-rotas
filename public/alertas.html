@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Alertas no WhatsApp · Painel de Rotas</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="/style.css">
+<style>
+.ax{display:grid;gap:16px;max-width:1120px;margin:0 auto}
+.ax-top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px 24px}
+.ax-top .eyebrow{font:500 12px var(--f-mono);color:var(--muted);letter-spacing:.04em;margin:0 0 4px}
+.ax-row{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+.box{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px;display:grid;gap:14px;min-width:0}
+.box-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.pill{font-size:13px;font-weight:600;padding:4px 10px;border-radius:999px;white-space:nowrap}
+.pill.on{background:#e8eefc;color:#0b3a99}.pill.qr{background:#fff4c2;color:#6b5300}.pill.off{background:#fde4e1;color:#a3170c}
+.qrwrap{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
+.qrwrap img{width:200px;height:200px;border:1px solid var(--line);border-radius:6px;background:#fff;image-rendering:pixelated}
+.qrwrap ol{margin:0;padding-left:20px;display:grid;gap:8px;font-size:14px;line-height:1.45;flex:1 1 200px}
+.kp{margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px}
+.kp dt{font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+.kp dd{margin:2px 0 0;font:600 17px var(--f-display)}
+.note{margin:0;font-size:12px;line-height:1.5;color:var(--muted);border-top:1px solid var(--line);padding-top:12px}
+.t{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
+.t th,.t td{border-bottom:1px solid var(--line);padding:10px 8px;text-align:left;vertical-align:middle}
+.t thead th{font-weight:500;color:var(--muted);font-size:12px}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+.mono{font-family:var(--f-mono);font-size:13px}
+.addrow{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+.addrow label{display:grid;gap:4px;font-size:12px;color:var(--muted);flex:1 1 160px}
+.rule{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:14px 0;border-top:1px solid var(--line)}
+.rule .txt{flex:1 1 280px;min-width:0;display:grid;gap:3px}
+.rule .txt b{font-size:15px}.rule .txt span{font-size:13px;line-height:1.45;color:var(--muted)}
+.rule .val{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
+.rule .val input{width:84px}.rule .val input[type=time]{width:120px}
+.sw{flex:none;width:48px;height:28px;border-radius:999px;border:0;padding:3px;cursor:pointer;display:flex;justify-content:flex-start;background:#c4ced6;min-height:0}
+.sw[aria-checked=true]{justify-content:flex-end;background:var(--accent)}
+.sw i{width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25)}
+.msg{font-size:13px}.msg.ok{color:#0b3a99}.msg.err{color:#a3170c}
+.st-enviado{color:#0b3a99;font-weight:600}.st-silencio,.st-sem_destino{color:var(--muted);font-weight:600}
+.empty{padding:18px 8px;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="ax">
+  <header class="ax-top">
+    <div><p class="eyebrow">PAINEL DE ROTAS · SÓ ADMINISTRADOR</p><h1>Alertas no WhatsApp</h1></div>
+    <a class="btn small" href="/">Voltar ao painel</a>
+  </header>
+  <p class="msg err" id="fatal" hidden></p>
+
+  <div class="ax-row">
+    <section class="box" style="flex:1 1 380px">
+      <div class="box-head"><h2>Número de alertas</h2><span class="pill off" id="pill">Desconectado</span></div>
+      <div id="conn"></div>
+      <p class="msg" id="conn-msg" role="status"></p>
+      <p class="note">Método não oficial: o WhatsApp pode bloquear o número a qualquer momento. Por isso o painel manda poucas mensagens, uma de cada vez, e só para a lista ao lado. Use um chip só para os alertas.</p>
+    </section>
+
+    <section class="box" style="flex:999 1 520px">
+      <h2>Quem recebe</h2>
+      <div style="overflow-x:auto"><table class="t">
+        <thead><tr><th scope="col" style="width:38%">Nome</th><th scope="col" style="width:42%">WhatsApp</th><th scope="col" style="width:20%"><span class="sr-only">Ações</span></th></tr></thead>
+        <tbody id="recips"></tbody>
+      </table></div>
+      <form class="addrow" id="add">
+        <label>Nome<input type="text" id="add-name" maxlength="40" placeholder="Ex.: Lucas" autocomplete="off"></label>
+        <label>WhatsApp com DDD<input type="tel" id="add-phone" placeholder="(18) 99999-9999" autocomplete="off" required></label>
+        <button class="btn" type="submit">Adicionar</button>
+      </form>
+      <p class="msg" id="rec-msg" role="status"></p>
+      <p class="hint">Peça para cada pessoa salvar o número de alertas nos contatos: isso diminui o risco de bloqueio.</p>
+    </section>
+  </div>
+
+  <section class="box" style="gap:4px">
+    <div class="box-head" style="margin-bottom:6px"><h2>Quando avisar</h2><span class="hint">Vale para os veículos com rastreador.</span></div>
+    <div id="rules"></div>
+    <p class="msg" id="rule-msg" role="status"></p>
+  </section>
+
+  <section class="box">
+    <div class="box-head"><h2>Últimos alertas</h2><span class="hint">Os 30 mais recentes.</span></div>
+    <div style="overflow-x:auto"><table class="t" style="min-width:560px">
+      <thead><tr><th scope="col" style="width:14%">Quando</th><th scope="col" style="width:26%">Alerta</th><th scope="col" style="width:22%">Veículo</th><th scope="col" style="width:22%">Detalhe</th><th scope="col" style="width:16%">Envio</th></tr></thead>
+      <tbody id="log"></tbody>
+    </table></div>
+  </section>
+</div>
+<script src="/alertas.js"></script>
+</body>
+</html>
