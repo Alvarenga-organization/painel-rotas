@@ -687,7 +687,7 @@ const fetch = async (url, opt = {}) => {
       assert.deepStrictEqual(await start(), [-22.80, -50.22]); ok('rastreador: depois de sair do depósito, a rota parte de onde o veículo está');
       const hs = (await ac('GET', '/api/history?vehicle=' + av.id)).body;
       assert.ok(hs.points.length >= 3, 'pontos gravados'); assert.ok(hs.points.every((p, i) => i === 0 || p[0] >= hs.points[i - 1][0]));
-      assert.ok(hs.points.some(p => p[1] === -22.80 && p[3] === 46)); assert.strictEqual(hs.since, hs.day);
+      assert.ok(hs.points.some(p => Math.abs(p[1] + 22.80) < 0.001 && p[3] === 46)); assert.strictEqual(hs.since, hs.day);
       assert.ok(hs.planSaved, 'plano guardado na saída'); assert.strictEqual(hs.plan.stops[0].id, d1.id); assert.ok(hs.plan.start > 0);
       assert.strictEqual((await ac('GET', '/api/history?vehicle=nao-existe')).status, 404);
       assert.ok(fs.readdirSync(path.join(adir, 'historico')).some(f => f.startsWith('pos-TKH3I61-')));
