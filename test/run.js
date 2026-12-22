@@ -152,8 +152,9 @@ const fetch = async (url, opt = {}) => {
     for (const [m, p] of [['GET', '/api/state'], ['GET', '/api/events'], ['GET', '/api/users'], ['POST', '/api/plan'], ['GET', '/api/driver/' + 'a'.repeat(24)]]) assert.strictEqual((await rawFetch(base + p, { method: m })).status, 401, p);
     for (const p of ['/', '/app.js', '/m/' + 'a'.repeat(24), '/motorista.html']) { const x = await rawFetch(base + p, { redirect: 'manual' }); assert.strictEqual(x.status, 302, p); assert.match(x.headers.get('location'), /^\/login/); }
     assert.strictEqual((await rawFetch(base + '/login')).status, 200); ok('sem login não abre nada');
-    for (const f of ['/favicon.svg', '/favicon.ico', '/apple-touch-icon.png', '/manifest.webmanifest']) { const fr = await rawFetch(base + f); assert.strictEqual(fr.status, 200, f); }
-    assert.strictEqual((await rawFetch(base + '/style.css', { redirect: 'manual' })).status, 302, 'só a marca abre sem login'); ok('ícones da marca abrem sem login');
+    for (const f of ['/favicon.svg', '/favicon.ico', '/apple-touch-icon.png', '/manifest.webmanifest', '/sw.js', '/pwa.js', '/offline.html', '/marca/icone-192.png', '/marca/icone-512.png']) { const fr = await rawFetch(base + f); assert.strictEqual(fr.status, 200, f); }
+    assert.strictEqual((await rawFetch(base + '/style.css', { redirect: 'manual' })).status, 302, 'só a marca abre sem login'); { const mf = await (await rawFetch(base + '/manifest.webmanifest')).json(); assert.strictEqual(mf.display, 'standalone'); assert.ok(mf.icons.some(i => i.sizes === '192x192') && mf.icons.some(i => i.purpose === 'maskable')); }
+    ok('ícones da marca e app (PWA) abrem sem login');
     assert.strictEqual((await loginAt(base, 'Chefe', 'errada')).status, 401); assert.strictEqual((await loginAt(base, 'ninguem', 'errada')).status, 401); ok('senha errada é recusada');
     assert.strictEqual((await call('GET', '/api/state')).status, 200); ok('senha certa entra');
     const l1 = await loginAt(base, ' chéfe', 'segredo-teste'); assert.strictEqual(l1.status, 200); assert.strictEqual(l1.body.home, '/'); assert.match(l1.raw, /HttpOnly; SameSite=Lax; Max-Age=604800$/);
@@ -688,8 +689,12 @@ const fetch = async (url, opt = {}) => {
       await ac('POST', '/api/deliveries', { client: 'B', address: 'Rua B', lat: -22.81, lng: -50.23, vehicleId: av.id });
       assert.deepStrictEqual(await start(), [-22.80, -50.22]); ok('rastreador: depois de sair do depósito, a rota parte de onde o veículo está');
       const hs = (await ac('GET', '/api/history?vehicle=' + av.id)).body;
+      /* Perto da meia-noite, parte dos pontos de teste (horários de alguns minutos atrás) cai no dia anterior. */
+      const prevDay = new Date(Date.parse(hs.day + 'T12:00:00Z') - 86400000).toISOString().slice(0, 10);
+      const hy = (await ac('GET', '/api/history?vehicle=' + av.id + '&date=' + prevDay)).body;
+      hs.points = [...hy.points, ...hs.points];
       assert.ok(hs.points.length >= 3, 'pontos gravados'); assert.ok(hs.points.every((p, i) => i === 0 || p[0] >= hs.points[i - 1][0]));
-      assert.ok(hs.points.some(p => Math.abs(p[1] + 22.80) < 0.001 && p[3] === 46)); assert.strictEqual(hs.since, hs.day);
+      assert.ok(hs.points.some(p => Math.abs(p[1] + 22.80) < 0.001 && p[3] === 46)); assert.ok(hs.since === hs.day || hs.since === prevDay);
       assert.ok(hs.planSaved, 'plano guardado na saída'); assert.strictEqual(hs.plan.stops[0].id, d1.id); assert.ok(hs.plan.start > 0);
       assert.strictEqual((await ac('GET', '/api/history?vehicle=nao-existe')).status, 404);
       assert.ok(fs.readdirSync(path.join(adir, 'historico')).some(f => f.startsWith('pos-TKH3I61-')));

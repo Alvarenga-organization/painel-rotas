@@ -1,1 +1,22 @@
-{"name":"Rastro","short_name":"Rastro","start_url":"/","display":"standalone","background_color":"#08182a","theme_color":"#08182a","icons":[{"src":"/apple-touch-icon.png","sizes":"180x180","type":"image/png"},{"src":"/marca/icone-512.png","sizes":"512x512","type":"image/png"}]}
+{
+  "id": "/",
+  "name": "Rastro",
+  "short_name": "Rastro",
+  "description": "Rotas, rastreamento e histórico da frota.",
+  "lang": "pt-BR",
+  "start_url": "/?origem=app",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#08182a",
+  "theme_color": "#08182a",
+  "categories": ["business", "productivity", "navigation"],
+  "icons": [
+    { "src": "/marca/icone-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/marca/icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/marca/icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Histórico dos veículos", "url": "/historico.html", "icons": [{ "src": "/marca/icone-192.png", "sizes": "192x192" }] }
+  ]
+}

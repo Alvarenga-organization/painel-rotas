@@ -2248,7 +2248,7 @@ async function satTile(res, p) {
 }
 
 /* ---------------- arquivos estáticos ---------------- */
-const BRAND_FILES = new Set(['/favicon.svg', '/favicon.png', '/favicon.ico', '/apple-touch-icon.png', '/manifest.webmanifest', '/marca/icone.svg', '/marca/icone-512.png']);
+const BRAND_FILES = new Set(['/favicon.svg', '/favicon.png', '/favicon.ico', '/apple-touch-icon.png', '/manifest.webmanifest', '/marca/icone.svg', '/marca/icone-192.png', '/marca/icone-512.png', '/sw.js', '/pwa.js', '/offline.html']);
 const MIME = { '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 function sendFile(res, rel) {
   const file = path.normalize(path.join(PUBLIC_DIR, rel));
