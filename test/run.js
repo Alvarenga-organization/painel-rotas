@@ -761,10 +761,23 @@ const fetch = async (url, opt = {}) => {
     const pos = (min, lat, lng, speed, ign = true) => ({ at: t0 + min * 60000, lat, lng, speed, ignition: ign, address: '' });
     const ctx = { depots: [{ lat: -23.4161, lng: -47.0621 }], deliveries: [{ lat: -23.50, lng: -46.78 }] };
     let out = A.onPosition(cfg, v, pos(0, -23.36, -47.47, 98), ctx, t0);
-    assert.strictEqual(out.length, 1); assert.ok(/98 km\/h às 21:07, limite 80/.test(out[0].text) && /FPY1A32/.test(out[0].text) && /maps\.google\.com\/\?q=-23\.36000,-47\.47000/.test(out[0].text));
+    assert.strictEqual(out.length, 1); assert.ok(/98 km\/h às 21:07, limite para van: 80 km\/h/.test(out[0].text) && /FPY1A32/.test(out[0].text) && /maps\.google\.com\/\?q=-23\.36000,-47\.47000/.test(out[0].text));
     assert.strictEqual(A.onPosition(cfg, v, pos(5, -23.35, -47.50, 99), ctx, t0 + 5 * 60000).length, 0, 'espera 15 min');
     assert.strictEqual(A.onPosition(cfg, v, pos(16, -23.34, -47.53, 90), ctx, t0 + 16 * 60000).length, 1);
     assert.strictEqual(A.onPosition(cfg, v, pos(0, -23.36, -47.47, 98), ctx, t0 + 20 * 60000).length, 0, 'posição velha não alerta');
+    // limite por tipo e por veículo
+    const ck = AL.cleanConfig({ speed: { limit: 80, byKind: { caminhao: 70 }, byVehicle: { t1: 60, 'x y': 50 } } });
+    assert.deepStrictEqual([ck.speed.byKind.caminhao, ck.speed.byVehicle.t1, ck.speed.byVehicle['x y']], [70, 60, undefined]);
+    assert.strictEqual(AL.cleanConfig({ speed: { byVehicle: { t1: null } } }, ck).speed.byVehicle.t1, undefined, 'em branco volta para o do tipo');
+    assert.strictEqual(AL.cleanConfig({ speed: { limit: 85 } }, ck).speed.byKind.caminhao, 70, 'mudar a van não mexe no caminhão');
+    const tr = { id: 't2', name: 'TRUCK', plate: 'AAA1A11', kind: 'caminhao' }, tr1 = { ...tr, id: 't1' };
+    assert.deepStrictEqual([AL.speedLimit(ck, v).limit, AL.speedLimit(ck, tr).limit, AL.speedLimit(ck, tr1).limit], [80, 70, 60]);
+    const A2 = AL.createAlerts();
+    assert.strictEqual(A2.onPosition(ck, tr, pos(0, -23.36, -47.47, 75), ctx, t0).length, 1, 'caminhão a 75 com limite 70 avisa');
+    assert.ok(/limite para caminhão: 70 km\/h/.test(A2.onPosition(ck, { ...tr, id: 't3' }, pos(0, -23.36, -47.47, 72), ctx, t0)[0].text));
+    assert.strictEqual(A2.onPosition(ck, { id: 'v9', name: 'VAN' }, pos(0, -23.36, -47.47, 75), ctx, t0).length, 0, 'van a 75 com limite 80 não avisa');
+    assert.ok(/limite deste veículo: 60/.test(A2.onPosition(ck, tr1, pos(0, -23.36, -47.47, 65), ctx, t0)[0].text));
+    ok('alerta de velocidade: limite por tipo (van x caminhão) e limite próprio por veículo');
     // parada longe de tudo: avisa uma vez depois de 15 min; no cliente ou no depósito não avisa
     for (let m = 20; m <= 34; m++) assert.strictEqual(A.onPosition(cfg, v, pos(m, -23.30, -47.60, 0), ctx, t0 + m * 60000).length, 0);
     out = A.onPosition(cfg, v, pos(35, -23.30, -47.60, 0), ctx, t0 + 35 * 60000); assert.strictEqual(out.length, 1); assert.ok(/Parado há 15 min, desde 21:27/.test(out[0].text));

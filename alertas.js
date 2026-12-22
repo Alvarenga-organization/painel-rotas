@@ -14,7 +14,8 @@ const FRESH_MIN = 5;            // posição mais velha que isso não gera alert
 function defaults() {
   return {
     recipients: [],
-    speed: { on: true, limit: 80 },
+    /* limit = van (e qualquer tipo sem valor próprio); byKind = por tipo; byVehicle = limite próprio de um veículo. */
+    speed: { on: true, limit: 80, byKind: { caminhao: 80 }, byVehicle: {} },
     stop: { on: true, min: 15 },
     depart: { on: true, time: '08:30' },
     quiet: { on: true, from: '06:00', to: '21:00' }
@@ -28,7 +29,15 @@ function cleanConfig(b, old) {
   const pick = (k, f) => ({ ...d[k], ...(o[k] ? f(o[k], d[k]) : {}) });
   return {
     recipients: Array.isArray(o.recipients) ? o.recipients : d.recipients,
-    speed: pick('speed', (x, p) => ({ on: x.on !== undefined ? !!x.on : p.on, limit: clampInt(x.limit, 30, 150, p.limit) })),
+    speed: pick('speed', (x, p) => {
+      const byKind = { ...(p.byKind || {}) }, byVehicle = { ...(p.byVehicle || {}) };
+      if (x.byKind && typeof x.byKind === 'object') for (const k of ['caminhao']) if (x.byKind[k] !== undefined) byKind[k] = clampInt(x.byKind[k], 30, 150, byKind[k] || 80);
+      if (x.byVehicle && typeof x.byVehicle === 'object') for (const [id, val] of Object.entries(x.byVehicle).slice(0, 100)) {
+        if (!/^[a-z0-9]{1,40}$/i.test(id)) continue;
+        if (val === null || val === '') delete byVehicle[id]; else byVehicle[id] = clampInt(val, 30, 150, 80);
+      }
+      return { on: x.on !== undefined ? !!x.on : p.on, limit: clampInt(x.limit, 30, 150, p.limit), byKind, byVehicle };
+    }),
     stop: pick('stop', (x, p) => ({ on: x.on !== undefined ? !!x.on : p.on, min: clampInt(x.min, 5, 240, p.min) })),
     depart: pick('depart', (x, p) => ({ on: x.on !== undefined ? !!x.on : p.on, time: hhmm(x.time) || p.time })),
     quiet: pick('quiet', (x, p) => ({ on: x.on !== undefined ? !!x.on : p.on, from: hhmm(x.from) || p.from, to: hhmm(x.to) || p.to }))
@@ -43,6 +52,14 @@ function inQuiet(cfg, t) {
 }
 const mapLink = p => 'https://maps.google.com/?q=' + p.lat.toFixed(5) + ',' + p.lng.toFixed(5);
 const vname = v => v.name + (v.plate ? ' (' + v.plate + ')' : '');
+const KIND_NAME = { van: 'van', caminhao: 'caminhão' };
+/* Limite de velocidade do veículo: o próprio, senão o do tipo, senão o da van. */
+function speedLimit(cfg, v) {
+  const s = cfg.speed || {}, own = s.byVehicle && s.byVehicle[v.id];
+  if (own) return { limit: own, why: 'limite deste veículo' };
+  const k = v.kind || 'van', byK = k !== 'van' && s.byKind && s.byKind[k];
+  return { limit: byK || s.limit, why: 'limite para ' + (KIND_NAME[k] || k) };
+}
 
 function createAlerts() {
   const state = new Map();   // veículo -> { speedAt, stop: { lat, lng, t, ign, sent } }
@@ -58,11 +75,12 @@ function createAlerts() {
     const s = get(v.id), p = { lat: rec.lat, lng: rec.lng };
     const hm = new Date(rec.at - 3 * 3600000).toISOString().slice(11, 16);
     const due = t => !t || rec.at - t >= SPEED_EVERY_MIN * MIN;
-    if (cfg.speed.on && rec.speed > cfg.speed.limit && (quiet ? due(s.speedLogAt) && due(s.speedAt) : due(s.speedAt))) {
+    const lim = speedLimit(cfg, v);
+    if (cfg.speed.on && rec.speed > lim.limit && (quiet ? due(s.speedLogAt) && due(s.speedAt) : due(s.speedAt))) {
       s.speedLogAt = rec.at;
       if (!quiet) s.speedAt = rec.at;
-      out.push({ kind: 'velocidade', vehicleId: v.id, at: rec.at, detail: rec.speed + ' km/h',
-        text: '*Velocidade acima do limite*\n' + vname(v) + '\n' + rec.speed + ' km/h às ' + hm + ', limite ' + cfg.speed.limit + ' km/h' + (rec.address ? '\n' + rec.address : '') + '\nVer no mapa: ' + mapLink(p) });
+      out.push({ kind: 'velocidade', vehicleId: v.id, at: rec.at, detail: rec.speed + ' km/h (limite ' + lim.limit + ')',
+        text: '*Velocidade acima do limite*\n' + vname(v) + '\n' + rec.speed + ' km/h às ' + hm + ', ' + lim.why + ': ' + lim.limit + ' km/h' + (rec.address ? '\n' + rec.address : '') + '\nVer no mapa: ' + mapLink(p) });
     }
     /* Parada: mesma área, velocidade zero. Recomeça quando anda ou sai do raio. */
     if (rec.speed > 3 || !s.stop || km(s.stop, p) > STOP_RADIUS_KM) s.stop = rec.speed > 3 ? null : { ...p, t: rec.at, sent: false };
@@ -105,10 +123,10 @@ function simulate(cfg, list, now) {
   const pick = i => withPos[i % withPos.length];
   const fast = [...withPos].sort((a, b) => (b.rec.speed || 0) - (a.rec.speed || 0))[0];
   const others = withPos.filter(x => x !== fast), stopV = others[0] || fast, departV = others[1] || pick(2);
-  const speed = Math.max(fast.rec.speed || 0, cfg.speed.limit + 12);
+  const fl = speedLimit(cfg, fast.vehicle), speed = Math.max(fast.rec.speed || 0, fl.limit + 12);
   const out = [];
   out.push({ kind: 'velocidade', vehicleId: fast.vehicle.id, at: now, detail: speed + ' km/h (simulação)',
-    text: tag + '*Velocidade acima do limite*\n' + vname(fast.vehicle) + '\n' + speed + ' km/h às ' + hm(now) + ', limite ' + cfg.speed.limit + ' km/h' + (fast.rec.address ? '\n' + fast.rec.address : '') + '\nVer no mapa: ' + mapLink(fast.rec) });
+    text: tag + '*Velocidade acima do limite*\n' + vname(fast.vehicle) + '\n' + speed + ' km/h às ' + hm(now) + ', ' + fl.why + ': ' + fl.limit + ' km/h' + (fast.rec.address ? '\n' + fast.rec.address : '') + '\nVer no mapa: ' + mapLink(fast.rec) });
   out.push({ kind: 'parada', vehicleId: stopV.vehicle.id, at: now, detail: 'Parado há ' + cfg.stop.min + ' min (simulação)',
     text: tag + '*Parada fora do plano*\n' + vname(stopV.vehicle) + '\nParado há ' + cfg.stop.min + ' min, desde ' + hm(now - cfg.stop.min * MIN) + '\nLonge do depósito e dos clientes do dia\nMotor ' + (stopV.rec.ignition ? 'ligado' : 'desligado') + (stopV.rec.address ? '\n' + stopV.rec.address : '') + '\nVer no mapa: ' + mapLink(stopV.rec) });
   out.push({ kind: 'nao_saiu', vehicleId: departV.vehicle.id, at: now, detail: (departV.deliveries || 0) + ' entregas (simulação)',
@@ -116,4 +134,4 @@ function simulate(cfg, list, now) {
   return out;
 }
 
-module.exports = { createAlerts, cleanConfig, defaults, inQuiet, local, simulate };
+module.exports = { createAlerts, cleanConfig, defaults, inQuiet, local, simulate, speedLimit };

@@ -45,6 +45,17 @@
 .rule .txt b{font-size:15px}.rule .txt span{font-size:13px;line-height:1.45;color:var(--muted)}
 .rule .val{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
 .rule .val input{width:84px}.rule .val input[type=time]{width:120px}
+.rule-speed .sx{flex:1 1 100%;display:grid;gap:10px;padding-left:62px}
+.lims{display:flex;flex-wrap:wrap;gap:10px 24px}
+details.own{border:1px solid var(--line);border-radius:8px;padding:0 12px}
+details.own summary{cursor:pointer;padding:10px 0;font-size:13px;font-weight:600}
+details.own .hint{font-size:12px;color:var(--muted);margin:0 0 6px}
+details.own .vrow{display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:'n i u' 's i u';column-gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+details.own .vrow b{grid-area:n;font-size:14px}
+details.own .vrow small{grid-area:s;color:var(--muted);font-size:12px}
+details.own .vrow input{grid-area:i;align-self:center}
+details.own .vrow span{grid-area:u;align-self:center}
+@media (max-width:560px){.rule-speed .sx{padding-left:0}}
 .sw{flex:none;width:48px;height:28px;border-radius:999px;border:0;padding:3px;cursor:pointer;display:flex;justify-content:flex-start;background:#c4ced6;min-height:0}
 .sw[aria-checked=true]{justify-content:flex-end;background:var(--accent)}
 .sw i{width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25)}

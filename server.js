@@ -1181,7 +1181,7 @@ async function whatsappApi(req, res, p, m) {
     const st = wpp.status();
     let qr = '';
     if (st.qr) qr = await (await import('qrcode')).default.toDataURL(st.qr, { margin: 1, width: 320 });
-    return json(res, 200, { status: st.status, me: st.me, since: st.since, error: st.error, pending: st.pending, qr, config: wppCfg(), log: (db.alertLog || []).slice(0, 30) });
+    return json(res, 200, { status: st.status, me: st.me, since: st.since, error: st.error, pending: st.pending, qr, config: wppCfg(), log: (db.alertLog || []).slice(0, 30), vehicles: db.vehicles.filter(v => v.active !== false).map(v => ({ id: v.id, name: v.name, plate: v.plate, kind: v.kind || 'van' })) });
   }
   if (p === '/api/whatsapp/connect' && m === 'POST') { wpp.start().catch(e => console.error('WhatsApp: ' + e.message)); return json(res, 200, { ok: true }); }
   if (p === '/api/whatsapp/logout' && m === 'POST') { await wpp.logout(); return json(res, 200, { ok: true }); }
