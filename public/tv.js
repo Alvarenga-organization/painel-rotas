@@ -113,9 +113,14 @@ function ticker(events) {
   if (html === lastTicker) return;
   lastTicker = html;
   const tk = $('#tk');
+  /* Passa sempre, em loop. Se os eventos forem poucos, repete até encher a faixa; depois duplica para emendar sem pulo. */
   tk.className = ''; tk.innerHTML = html;
-  /* Só rola se não couber; a velocidade de leitura é a mesma com poucos ou muitos eventos. */
-  if (tk.scrollWidth > tk.parentElement.clientWidth) { tk.innerHTML = html + html; tk.style.setProperty('--dur', Math.max(30, tk.scrollWidth / 2 / 90) + 's'); tk.className = 'roll'; }
+  const w = tk.parentElement.clientWidth || 1600;
+  let unit = html;
+  for (let i = 0; i < 8 && tk.scrollWidth < w; i++) { unit += html; tk.innerHTML = unit; }
+  tk.innerHTML = unit + unit;
+  tk.style.setProperty('--dur', Math.max(25, tk.scrollWidth / 2 / 90) + 's');
+  tk.className = 'roll';
 }
 
 /* ---------------- leitura ---------------- */
