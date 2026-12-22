@@ -1249,26 +1249,58 @@ function savePlan(v, day, at) {
   const plan = planOf(v, day, at);
   if (plan) hist.savePlan(routeKey(v.id, day), plan).catch(e => console.error('Histórico: não gravou o plano (' + e.message + ').'));
 }
-async function historyOf(vid, day) {
+/* Período do histórico: de um instante a outro, no máximo 3 dias (o mapa e o celular ficam leves). */
+const HIST_MAX_MS = 3 * 86400000;
+const dayOfBR = t => new Date(t - 3 * 3600000).toISOString().slice(0, 10);
+const dayStartBR = d => Date.parse(d + 'T00:00:00-03:00');
+/* "2026-12-22T08:00" (hora de Brasília) ou só o dia. */
+function parseWhen(v, endOfDay) {
+  const s = String(v || '').trim();
+  if (validDay(s)) return dayStartBR(s) + (endOfDay ? 86400000 - 1 : 0);
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})$/);
+  if (!m || !validDay(m[1]) || +m[2] > 23 || +m[3] > 59) return NaN;
+  return Date.parse(m[1] + 'T' + m[2] + ':' + m[3] + ':00-03:00') + (endOfDay ? 59999 : 0);
+}
+function historyRangeOf(q) {
+  if (!q.get('from') && !q.get('to')) { const d = dayParam(q.get('date')); return { from: dayStartBR(d), to: dayStartBR(d) + 86400000 - 1 }; }
+  const from = parseWhen(q.get('from'), false), to = parseWhen(q.get('to'), true);
+  if (!Number.isFinite(from) || !Number.isFinite(to)) throw new HttpError(400, 'Período inválido: use dia e hora no formato 2026-12-22T08:00.');
+  if (to <= from) throw new HttpError(400, 'O fim do período precisa ser depois do início.');
+  if (to - from > HIST_MAX_MS + 60000) throw new HttpError(400, 'O período pode ter no máximo 3 dias.');
+  return { from, to };
+}
+async function historyOf(vid, from, to) {
   const v = db.vehicles.find(x => x.id === vid) || (!vid && (db.vehicles.find(x => x.active !== false && A3.plateKey(x.plate)) || db.vehicles[0]));
   if (!v) throw new HttpError(404, vid ? 'Veículo não encontrado.' : 'Nenhum veículo cadastrado.');
   const plate = A3.plateKey(v.plate);
-  const [raw, saved, since] = await Promise.all([plate ? hist.day(plate, day) : [], hist.getPlan(routeKey(v.id, day)), hist.since()]);
+  const days = [];
+  for (let d = dayOfBR(from); d <= dayOfBR(to); d = addDays(d, 1)) days.push(d);
+  const [raws, saveds, since] = await Promise.all([Promise.all(days.map(d => (plate ? hist.day(plate, d) : []))), Promise.all(days.map(d => hist.getPlan(routeKey(v.id, d)))), hist.since()]);
   /* Pontos andando vão encaixados na rua, com o caminho pela rua desde o ponto anterior (6º campo). */
   /* Espera o encaixe até 8 s; o que faltar continua sendo feito e aparece na próxima vez que abrir. */
-  const pts = cleanTrack(raw), job = snapJob(plate + '|' + day, pts);
-  const st = await Promise.race([job, new Promise(r => setTimeout(r, 8000))]) || snapCache.get(plate + '|' + day);
-  const snap = st ? st.snap : new Map();
-  const points = pts.map((p, i) => { const e = snap.get(i); return e && e.at && p[3] > 0 ? [p[0], e.at[0], e.at[1], p[3], p[4], e.path || null] : e && e.path ? [p[0], p[1], p[2], p[3], p[4], e.path] : p; });
-  /* Sem plano guardado (ainda não saiu, ou saiu antes desta função existir): usa o plano atual, sem horário de saída. */
-  const plan = saved || planOf(v, day, null);
-  const depot = depotFor(v.id, day);
+  const tracks = days.map((d, i) => { const pts = cleanTrack(raws[i]); return { d, pts, job: snapJob(plate + '|' + d, pts) }; });
+  const timeout = new Promise(r => setTimeout(r, 8000, null));
+  const states = await Promise.all(tracks.map(k => Promise.race([k.job, timeout]).then(st => st || snapCache.get(plate + '|' + k.d))));
+  const points = [];
+  tracks.forEach((k, i) => {
+    const snap = states[i] ? states[i].snap : new Map();
+    k.pts.forEach((p, j) => {
+      if (p[0] < from || p[0] > to) return;
+      const e = snap.get(j);
+      points.push(e && e.at && p[3] > 0 ? [p[0], e.at[0], e.at[1], p[3], p[4], e.path || null] : e && e.path ? [p[0], p[1], p[2], p[3], p[4], e.path] : p);
+    });
+  });
+  /* Plano e entregas de cada dia. Sem plano guardado (ainda não saiu, ou saiu antes desta função existir): usa o plano atual. */
+  const plans = days.map((d, i) => ({
+    day: d, plan: saveds[i] || planOf(v, d, null), planSaved: !!saveds[i],
+    deliveries: db.deliveries.filter(x => x.vehicleId === v.id && x.date === d).map(x => ({ id: x.id, client: x.client, code: x.code || '', lat: x.lat, lng: x.lng, status: x.status, deliveredAt: x.deliveredAt || null, failedAt: x.failedAt || null }))
+  }));
+  const last = plans[plans.length - 1], depot = depotFor(v.id, last.day);
   return {
-    day, since, plan, planSaved: !!saved,
+    day: last.day, from, to, days, plans, since, plan: last.plan, planSaved: last.planSaved, deliveries: last.deliveries,
     vehicle: { id: v.id, name: v.name, plate: v.plate, driver: v.driver || '', kind: v.kind || 'van' },
     vehicles: db.vehicles.map((x, i) => ({ id: x.id, name: x.name, plate: x.plate, index: i, active: x.active !== false })),
     depots: db.depots.map(d => ({ id: d.id, name: d.name, lat: d.lat, lng: d.lng })), depotId: depot ? depot.id : '',
-    deliveries: db.deliveries.filter(d => d.vehicleId === v.id && d.date === day).map(d => ({ id: d.id, client: d.client, code: d.code || '', lat: d.lat, lng: d.lng, status: d.status, deliveredAt: d.deliveredAt || null, failedAt: d.failedAt || null })),
     points
   };
 }
@@ -1710,7 +1742,7 @@ async function adminApi(req, res, url, p, ses) {
     return;
   }
   if (p === '/api/state' && m === 'GET') return json(res, 200, viewer ? viewState() : publicState());
-  if (p === '/api/history' && m === 'GET') return json(res, 200, await historyOf(url.searchParams.get('vehicle') || '', dayParam(url.searchParams.get('date'))));
+  if (p === '/api/history' && m === 'GET') { const r = historyRangeOf(url.searchParams); return json(res, 200, await historyOf(url.searchParams.get('vehicle') || '', r.from, r.to)); }
   if (p === '/api/routes' && m === 'GET') {
     /* Rotas de um dia, por veículo. */
     const day = dayParam(url.searchParams.get('date')), out = {};
