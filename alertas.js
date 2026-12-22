@@ -61,6 +61,24 @@ function speedLimit(cfg, v) {
   return { limit: byK || s.limit, why: 'limite para ' + (KIND_NAME[k] || k) };
 }
 
+/* ---------------- cercas virtuais ---------------- */
+/* Ponto dentro do polígono [[lat, lng], ...] (raio cruzando as bordas). */
+function insidePoly(p, poly) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [ai, bi] = poly[i], [aj, bj] = poly[j];
+    if ((ai > p.lat) !== (aj > p.lat) && p.lng < (bj - bi) * (p.lat - ai) / (aj - ai) + bi) c = !c;
+  }
+  return c;
+}
+/* A cerca vale para o veículo? vehicles vazio = todos; '@caminhao' = todos os caminhões. */
+const fenceFor = (f, v) => !f.vehicles || !f.vehicles.length || f.vehicles.includes(v.id) || f.vehicles.includes('@' + (v.kind || 'van'));
+/* Dentro do expediente da cerca ("Só fora do horário"): entra/sai não avisa. */
+function inHours(f, t) {
+  const h = local(t).hm, a = f.h1 || '07:00', b = f.h2 || '18:00';
+  return a <= b ? h >= a && h < b : h >= a || h < b;
+}
+
 function createAlerts() {
   const state = new Map();   // veículo -> { speedAt, stop: { lat, lng, t, ign, sent } }
   const departSent = new Set();
@@ -81,6 +99,27 @@ function createAlerts() {
       if (!quiet) s.speedAt = rec.at;
       out.push({ kind: 'velocidade', vehicleId: v.id, at: rec.at, detail: rec.speed + ' km/h (limite ' + lim.limit + ')',
         text: '*Velocidade acima do limite*\n' + vname(v) + '\n' + rec.speed + ' km/h às ' + hm + ', ' + lim.why + ': ' + lim.limit + ' km/h' + (rec.address ? '\n' + rec.address : '') + '\nVer no mapa: ' + mapLink(p) });
+    }
+    /* Cercas: compara com a posição anterior. A primeira posição só marca onde está, sem avisar. */
+    s.fences = s.fences || {};
+    for (const f of ctx.fences || []) {
+      if (f.on === false || !Array.isArray(f.pts) || f.pts.length < 3 || !fenceFor(f, v)) continue;
+      const ins = insidePoly(p, f.pts), st = s.fences[f.id];
+      if (!st) { s.fences[f.id] = { ins, since: rec.at, staySent: false }; continue; }
+      const r = f.rules || {}, off = r.hours && !inHours(f, rec.at);
+      if (ins !== st.ins) {
+        st.ins = ins; st.since = rec.at; st.staySent = false;
+        if ((ins ? r.in : r.out) && (!r.hours || off)) {
+          const verb = ins ? 'Entrou em ' : 'Saiu de ';
+          out.push({ kind: 'cerca', vehicleId: v.id, at: rec.at, detail: (ins ? 'entrou em ' : 'saiu de ') + f.name + (off ? ' (fora do horário)' : ''), urgent: !!r.hours,
+            text: '*Cerca: ' + (ins ? 'entrou' : 'saiu') + (off ? ' fora do horário' : '') + '*\n' + vname(v) + '\n' + verb + f.name + ' às ' + hm + (off ? '\nExpediente da cerca: ' + f.h1 + ' às ' + f.h2 : '') + (rec.address ? '\n' + rec.address : '') + '\nVer no mapa: ' + mapLink(p) });
+        }
+      } else if (ins && r.stay && !st.staySent && rec.at - st.since >= (f.stay || 30) * MIN) {
+        st.staySent = true;
+        const mins = Math.round((rec.at - st.since) / MIN), since = new Date(st.since - 3 * 3600000).toISOString().slice(11, 16);
+        out.push({ kind: 'cerca', vehicleId: v.id, at: rec.at, detail: 'há ' + mins + ' min em ' + f.name,
+          text: '*Cerca: muito tempo dentro*\n' + vname(v) + '\nEm ' + f.name + ' há ' + mins + ' min, desde ' + since + (rec.address ? '\n' + rec.address : '') + '\nVer no mapa: ' + mapLink(p) });
+      }
     }
     /* Parada: mesma área, velocidade zero. Recomeça quando anda ou sai do raio. */
     if (rec.speed > 3 || !s.stop || km(s.stop, p) > STOP_RADIUS_KM) s.stop = rec.speed > 3 ? null : { ...p, t: rec.at, sent: false };
@@ -134,4 +173,4 @@ function simulate(cfg, list, now) {
   return out;
 }
 
-module.exports = { createAlerts, cleanConfig, defaults, inQuiet, local, simulate, speedLimit };
+module.exports = { createAlerts, cleanConfig, defaults, inQuiet, local, simulate, speedLimit, insidePoly, fenceFor };

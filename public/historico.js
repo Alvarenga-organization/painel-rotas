@@ -124,7 +124,7 @@ function setRange() {
   if (!pts.length) S.t = lo;
   const seek = $('#seek'); seek.min = lo; seek.max = hi; seek.step = 1000;
   $('#rangetxt').textContent = 'Linha do tempo · ' + tm(lo) + ' a ' + tm(hi);
-  buildRuns(); drawSpark(); drawStopsTable(); drawCmpDays(); drawCompare(); drawStatic(); update();
+  buildRuns(); drawSpark(); drawStopsTable(); drawCmpDays(); drawCompare(); drawStatic(); drawFenceVisits(); update();
 }
 const band = v => (v <= 40 ? 0 : v <= 70 ? 1 : v <= S.limit ? 2 : 3);
 /* Trechos seguidos da mesma faixa de velocidade, com o horário de cada ponto. */
@@ -152,7 +152,38 @@ function drawStatic() {
     if (plan.geometry && plan.geometry.length > 1) L.polyline(plan.geometry, { color: '#3d4b57', weight: 3, opacity: 0.8, dashArray: '8 8' }).addTo(gPlan);
     plan.stops.forEach((p, i) => L.circleMarker([p.lat, p.lng], { radius: 7, weight: 2, color: '#3d4b57', fillColor: '#fff', fillOpacity: 1 }).bindTooltip((i + 1) + '. ' + p.client).addTo(gPlan));
   }
+  for (const f of S.data.fences || []) L.polygon(f.pts, { color: f.color, weight: 2, dashArray: '8 6', fillOpacity: 0.08, interactive: false }).addTo(gFix);
   for (const d of S.data.depots) L.marker([d.lat, d.lng], { icon: L.divIcon({ className: '', html: '<span style="display:flex;width:22px;height:22px;border-radius:5px;background:#12202b;color:#fff;font:700 11px var(--f-display);align-items:center;justify-content:center;border:2px solid #fff">D</span>', iconSize: [22, 22] }) }).bindTooltip(d.name || 'Depósito').addTo(gFix);
+}
+
+/* ---------------- cercas: quando entrou e saiu ---------------- */
+function insidePoly(p, poly) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [ai, bi] = poly[i], [aj, bj] = poly[j];
+    if ((ai > p.lat) !== (aj > p.lat) && p.lng < (bj - bi) * (p.lat - ai) / (aj - ai) + bi) c = !c;
+  }
+  return c;
+}
+function drawFenceVisits() {
+  const fs = S.data.fences || [], pts = S.A.pts, rows = [];
+  for (const f of fs) {
+    let cur = null;
+    pts.forEach((p, i) => {
+      const ins = insidePoly(p, f.pts);
+      if (ins && !cur) cur = { f, a: i === 0 ? null : p.t, b: null };
+      if (!ins && cur) { cur.b = p.t; rows.push(cur); cur = null; }
+    });
+    if (cur) rows.push(cur);
+  }
+  rows.sort((x, y) => (x.a || S.lo) - (y.a || S.lo));
+  $('#fbox').hidden = !fs.length;
+  const cell = (t, edge) => h('td', { class: 'nm' }, t ? h('button', { type: 'button', class: 'tbtn', onclick: () => { stop(); S.t = t + 1000; update(); } }, tm(t)) : edge);
+  $('#fences').replaceChildren(...(rows.length ? rows.map(r => h('tr', {},
+    h('td', {}, h('span', { style: 'display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;background:' + r.f.color }), r.f.name),
+    cell(r.a, 'já estava'), cell(r.b, 'ainda dentro'),
+    h('td', { class: 'nm' }, dur(Math.round(((r.b || S.hi) - (r.a || S.lo)) / MIN))))) :
+    [h('tr', {}, h('td', { colspan: 4, class: 'empty' }, pts.length ? 'Não passou por nenhuma cerca no período.' : 'Sem posições gravadas neste período.'))]));
 }
 
 /* ---------------- quadro a quadro ---------------- */

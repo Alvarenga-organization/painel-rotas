@@ -577,6 +577,7 @@ $('#btn-depot-pick').addEventListener('click', () => {
 });
 $('#btn-addr-pick').addEventListener('click', () => setPickDelivery(!pickDelivery));
 map.on('click', e => {
+  if (fenceDraw) { fenceAddPoint(e.latlng); return; }
   if (pickDelivery) {
     setPickDelivery(false);
     const r = { lat: Math.round(e.latlng.lat * 1e6) / 1e6, lng: Math.round(e.latlng.lng * 1e6) / 1e6, label: 'Ponto marcado no mapa', approx: false };
@@ -1266,7 +1267,7 @@ $('#uform').addEventListener('submit', async e => {
 });
 
 /* ---------------- abas, atualização e conexão ---------------- */
-const TABS = [['t-del', 'p-del'], ['t-plan', 'p-plan'], ['t-week', 'p-week'], ['t-res', 'p-res'], ['t-imp', 'p-imp'], ['t-cmap', 'p-cmap'], ['t-veh', 'p-veh'], ['t-users', 'p-users']];
+const TABS = [['t-del', 'p-del'], ['t-plan', 'p-plan'], ['t-week', 'p-week'], ['t-res', 'p-res'], ['t-imp', 'p-imp'], ['t-cmap', 'p-cmap'], ['t-veh', 'p-veh'], ['t-fen', 'p-fen'], ['t-users', 'p-users']];
 let selectedTab = 'p-del';
 function selectTab(p) {
   const prev = selectedTab;
@@ -1300,7 +1301,7 @@ function renderVChips() {
   }));
 }
 function render() {
-  renderDayTxt(); renderVChips();
+  renderDayTxt(); renderVChips(); renderFences();
   renderKpis(); renderSummary(); renderMap(); renderList(); renderFleet(); renderSettings(); renderRegistry(); watchClients(); renderReloc(); renderGeoProgress(); checkFailed(); renderVehSelect(); renderLate();
   renderWeek();
   if (selectedTab === 'p-res') { clearTimeout(resTimer); resTimer = setTimeout(loadReport, 800); }
@@ -1355,3 +1356,134 @@ $('#m-logout').addEventListener('click', () => $('#btn-logout').click());
 addEventListener('resize', () => renderVChips());
 /* No celular o formulário de nova entrega começa fechado: o "Nova entrega" abre quando precisar. */
 if (matchMedia('(max-width:700px)').matches) $('#addbox').open = false;
+
+/* ---------------- cercas virtuais ---------------- */
+const FEN_COLORS = ['#0b7685', '#d4351c', '#8a3fd1', '#d9570b', '#12834f'];
+const gFence = L.layerGroup(), gFenceDraft = L.layerGroup().addTo(map);
+let fenceDraw = false, fenceDraft = [], fenceEdit = null, fenceForm = null, fenceKey = '', fenceDel = '';
+try { if (localStorage.getItem('cercas') === '0') $('#fen-show').checked = false; } catch (e) { /* sem armazenamento */ }
+if ($('#fen-show').checked) gFence.addTo(map);
+$('#fen-show').addEventListener('change', e => { if (e.target.checked) gFence.addTo(map); else map.removeLayer(gFence); try { localStorage.setItem('cercas', e.target.checked ? '1' : '0'); } catch (x) { /* sem armazenamento */ } });
+const fenceVehLabel = f => (!f.vehicles || !f.vehicles.length ? 'todos os veículos' : f.vehicles.map(x => x === '@caminhao' ? 'só caminhões' : x === '@van' ? 'só vans' : (S.vehicles.find(v => v.id === x) || {}).name || '?').join(', '));
+function fenceDesc(f) {
+  const r = f.rules || {}, w = [r.in && 'entrar', r.out && 'sair'].filter(Boolean);
+  let t = w.length ? 'Avisa ao ' + w.join(' e ') : 'Sem aviso de entrada/saída';
+  if (r.hours && w.length) t += ' fora de ' + f.h1 + '–' + f.h2;
+  if (r.stay) t += ' · mais de ' + f.stay + ' min dentro';
+  return t + ' · ' + fenceVehLabel(f);
+}
+function renderFences() {
+  const list = S.fences || [];
+  const key = JSON.stringify(list) + '|' + (fenceEdit && fenceEdit.id) + '|' + fenceDel;
+  if (key === fenceKey) return;
+  fenceKey = key;
+  gFence.clearLayers();
+  for (const f of list) {
+    if (fenceEdit && fenceEdit.id === f.id) continue;
+    L.polygon(f.pts, { color: f.color, weight: 3, dashArray: '8 6', fillOpacity: f.on === false ? 0.03 : 0.1, opacity: f.on === false ? 0.4 : 0.9, interactive: false }).addTo(gFence);
+    L.marker(f.pts[0], { interactive: false, icon: L.divIcon({ className: '', iconSize: [0, 0], html: '<div class="fname" style="color:' + esc(f.color) + '">' + esc(f.name) + '</div>' }) }).addTo(gFence);
+  }
+  const box = $('#fen-list');
+  if (!list.length) { box.replaceChildren(h('p', { class: 'hint' }, S.readOnly ? 'Nenhuma cerca cadastrada.' : 'Nenhuma cerca ainda. Toque em "+ Nova cerca" e desenhe no mapa.')); return; }
+  box.replaceChildren(...list.map(f => h('div', { class: 'fen' + (f.on === false ? ' off' : '') },
+    h('i', { style: 'background:' + f.color }),
+    h('div', {}, h('b', {}, f.name + (f.on === false ? ' (desligada)' : '')), h('small', {}, fenceDesc(f))),
+    h('div', { class: 'acts' },
+      h('button', { class: 'btn small', type: 'button', onclick: () => { map.fitBounds(L.latLngBounds(f.pts).pad(0.2)); if (!$('#fen-show').checked) $('#fen-show').click(); } }, 'Ver'),
+      h('button', { class: 'btn small edit', type: 'button', onclick: () => fenceSave(f, { on: f.on === false }) }, f.on === false ? 'Ligar' : 'Desligar'),
+      h('button', { class: 'btn small edit', type: 'button', onclick: () => fenceOpen(f) }, 'Editar'),
+      h('button', { class: 'btn small edit', type: 'button', onclick: () => fenceRemove(f) }, fenceDel === f.id ? 'Confirmar' : 'Excluir')))));
+}
+async function fenceSave(f, patch) { try { await api('PUT', '/api/fences/' + f.id, patch); } catch (e) { toast(e.message); } }
+async function fenceRemove(f) {
+  if (fenceDel !== f.id) { fenceDel = f.id; fenceKey = ''; renderFences(); setTimeout(() => { if (fenceDel === f.id) { fenceDel = ''; fenceKey = ''; renderFences(); } }, 5000); return; }
+  fenceDel = '';
+  try { await api('DELETE', '/api/fences/' + f.id); toast('Cerca "' + f.name + '" excluída.'); } catch (e) { toast(e.message); }
+}
+/* Barra sobre o mapa enquanto desenha. */
+const fenceBar = L.control({ position: 'bottomleft' });
+fenceBar.onAdd = () => { const d = h('div', { class: 'fdraw' }); L.DomEvent.disableClickPropagation(d); return d; };
+function fenceDrawBar() {
+  const d = fenceBar.getContainer && fenceBar.getContainer();
+  if (!d) return;
+  const n = fenceDraft.length;
+  d.replaceChildren(
+    h('span', {}, n < 3 ? 'Toque no mapa para marcar os cantos da cerca. ' : 'Continue marcando ou toque no ', n < 3 ? h('b', {}, n + (n === 1 ? ' ponto' : ' pontos') + ' (mínimo 3)') : h('b', {}, 'primeiro ponto'), n < 3 ? '' : ' para fechar.'),
+    h('div', { class: 'inline' },
+      h('button', { type: 'button', disabled: !n || null, onclick: () => { fenceDraft.pop(); fenceDrawDraft(); } }, 'Desfazer ponto'),
+      h('button', { type: 'button', class: 'go', disabled: n < 3 || null, onclick: fenceFinish }, 'Concluir'),
+      h('button', { type: 'button', onclick: fenceCancel }, 'Cancelar')));
+}
+function fenceDrawDraft() {
+  gFenceDraft.clearLayers();
+  const c = (fenceForm && fenceForm.color) || FEN_COLORS[0];
+  if (fenceDraft.length) {
+    (fenceDraw ? L.polyline(fenceDraft, { color: c, weight: 3, interactive: false }) : L.polygon(fenceDraft, { color: c, weight: 3, fillOpacity: 0.18, interactive: false })).addTo(gFenceDraft);
+    fenceDraft.forEach((p, i) => {
+      const first = i === 0 && fenceDraw && fenceDraft.length > 2;
+      const m = L.marker(p, { interactive: first, keyboard: false, icon: L.divIcon({ className: '', iconSize: [0, 0], html: '<div class="fvtx' + (first ? ' first' : '') + '" style="--c:' + esc(c) + '"></div>' }) }).addTo(gFenceDraft);
+      if (first) m.on('click', fenceFinish);
+    });
+  }
+  fenceDrawBar();
+}
+function fenceStart() {
+  fenceDraw = true; fenceDraft = [];
+  $('#fen-form').hidden = true;
+  map.doubleClickZoom.disable(); map.getContainer().classList.add('fdrawing');
+  if (!fenceBar._map) fenceBar.addTo(map);
+  fenceDrawDraft();
+  $('#map').scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+function fenceAddPoint(ll) { fenceDraft.push([Math.round(ll.lat * 1e6) / 1e6, Math.round(ll.lng * 1e6) / 1e6]); fenceDrawDraft(); }
+function fenceStopDraw() { fenceDraw = false; map.doubleClickZoom.enable(); map.getContainer().classList.remove('fdrawing'); if (fenceBar._map) fenceBar.remove(); }
+function fenceFinish() { if (fenceDraft.length < 3) return; fenceStopDraw(); fenceDrawDraft(); fenceShowForm(); }
+function fenceCancel() { fenceStopDraw(); fenceDraft = []; fenceEdit = null; fenceForm = null; gFenceDraft.clearLayers(); $('#fen-form').hidden = true; fenceKey = ''; renderFences(); }
+function fenceOpen(f) {
+  fenceEdit = f; fenceForm = JSON.parse(JSON.stringify(f)); fenceDraft = f.pts.map(p => [...p]);
+  fenceStopDraw(); fenceKey = ''; renderFences(); fenceDrawDraft(); fenceShowForm();
+  map.fitBounds(L.latLngBounds(f.pts).pad(0.2));
+}
+function fenceShowForm() {
+  if (!fenceForm) fenceForm = { name: '', color: FEN_COLORS[(S.fences || []).length % FEN_COLORS.length], vehicles: [], rules: { in: false, out: true, hours: false, stay: false }, h1: '07:00', h2: '18:00', stay: 30 };
+  const F = fenceForm;
+  $('#fen-title').textContent = fenceEdit ? 'Editar cerca' : 'Nova cerca';
+  $('#fen-pts').textContent = 'Área com ' + fenceDraft.length + ' pontos. Para mudar o desenho, toque em Redesenhar.';
+  $('#fen-name').value = F.name; $('#fen-h1').value = F.h1; $('#fen-h2').value = F.h2; $('#fen-stay-min').value = F.stay;
+  $('#fen-in').checked = !!F.rules.in; $('#fen-out').checked = !!F.rules.out; $('#fen-hours').checked = !!F.rules.hours; $('#fen-stay').checked = !!F.rules.stay;
+  fenceFormExtras();
+  $('#fen-msg').textContent = '';
+  $('#fen-form').hidden = false;
+  if (selectedTab !== 'p-fen') selectTab('p-fen');
+  setTimeout(() => { $('#fen-form').scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 60);
+}
+function fenceFormExtras() {
+  const F = fenceForm;
+  $('#fen-colors').replaceChildren(...FEN_COLORS.map(c => h('button', { type: 'button', style: 'background:' + c, 'aria-label': 'Cor', 'aria-pressed': String(F.color === c), onclick: () => { F.color = c; fenceFormExtras(); fenceDrawDraft(); } })));
+  const opts = [['', 'Todos'], ['@caminhao', 'Só caminhões'], ['@van', 'Só vans'], ...S.vehicles.filter(v => v.active).map(v => [v.id, v.name])];
+  $('#fen-vehs').replaceChildren(...opts.map(([id, label]) => {
+    const on = id === '' ? !F.vehicles.length : F.vehicles.includes(id);
+    return h('button', { type: 'button', 'aria-pressed': String(on), onclick: () => {
+      if (id === '') F.vehicles = [];
+      else if (id[0] === '@') F.vehicles = on ? [] : [id];
+      else { F.vehicles = F.vehicles.filter(x => x[0] !== '@'); F.vehicles = on ? F.vehicles.filter(x => x !== id) : [...F.vehicles, id]; }
+      fenceFormExtras();
+    } }, label);
+  }));
+  $('#fen-hours-x').hidden = !$('#fen-hours').checked; $('#fen-stay-x').hidden = !$('#fen-stay').checked;
+}
+['#fen-hours', '#fen-stay'].forEach(x => $(x).addEventListener('change', fenceFormExtras));
+$('#fen-new').addEventListener('click', () => { fenceEdit = null; fenceForm = null; fenceKey = ''; renderFences(); fenceStart(); });
+$('#fen-redraw').addEventListener('click', () => { fenceForm.name = $('#fen-name').value; fenceStart(); });
+$('#fen-cancel').addEventListener('click', fenceCancel);
+$('#fen-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const F = fenceForm;
+  const body = { name: $('#fen-name').value.trim(), color: F.color, pts: fenceDraft, vehicles: F.vehicles, h1: $('#fen-h1').value, h2: $('#fen-h2').value, stay: Number($('#fen-stay-min').value),
+    rules: { in: $('#fen-in').checked, out: $('#fen-out').checked, hours: $('#fen-hours').checked, stay: $('#fen-stay').checked } };
+  try {
+    if (fenceEdit) await api('PUT', '/api/fences/' + fenceEdit.id, body); else await api('POST', '/api/fences', body);
+    toast(fenceEdit ? 'Cerca salva.' : 'Cerca criada.');
+    fenceCancel();
+  } catch (x) { $('#fen-msg').textContent = x.message; }
+});

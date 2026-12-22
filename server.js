@@ -134,7 +134,7 @@ function publicState() {
   return {
     today: t, stateFrom: from, failReasons: FAIL_REASONS,
     vehicles: db.vehicles, deliveries: db.deliveries.filter(d => d.date >= from || isOpen(d)), settings: db.settings, summary: db.summary,
-    depot: mainDepot(), depots: db.depots, loadDepots: Object.fromEntries(Object.entries(db.loadDepots).filter(([k]) => k.split('@')[1] >= from)),
+    depot: mainDepot(), depots: db.depots, fences: db.fences, loadDepots: Object.fromEntries(Object.entries(db.loadDepots).filter(([k]) => k.split('@')[1] >= from)),
     geoPending: db.deliveries.filter(d => d.geoStatus === 'pendente' && !d.clientId).length + db.clients.filter(c => c.geoStatus === 'pendente').length,
     clientCount: db.clients.length, clientFailed: db.clients.filter(c => c.geoStatus === 'falhou').length,
     tomtom: !!TOMTOM_KEY, reloc, relocLeft: TOMTOM_KEY ? db.clients.filter(relocEligible).length : 0,
@@ -175,6 +175,33 @@ const validLat = v => v !== null && v >= -90 && v <= 90;
 const validLng = v => v !== null && v >= -180 && v <= 180;
 const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const uid = () => crypto.randomBytes(6).toString('hex');
+/* Valida o que vem da tela de cercas; old = cerca já salva (o que não veio fica como estava). */
+const FENCE_COLORS = ['#0b7685', '#d4351c', '#8a3fd1', '#d9570b', '#12834f'];
+function fenceBody(b, old) {
+  const o = old || { name: '', color: FENCE_COLORS[0], pts: [], vehicles: [], rules: { in: false, out: true, hours: false, stay: false }, h1: '07:00', h2: '18:00', stay: 30, on: true };
+  const hhmm = x => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(x || '')) ? String(x) : null);
+  const f = {
+    name: b.name !== undefined ? str(b.name, 40) : o.name,
+    color: FENCE_COLORS.includes(b.color) ? b.color : o.color,
+    pts: o.pts, vehicles: o.vehicles, rules: { ...o.rules }, h1: hhmm(b.h1) || o.h1, h2: hhmm(b.h2) || o.h2,
+    stay: b.stay !== undefined ? Math.min(600, Math.max(5, Math.round(Number(b.stay)) || 30)) : o.stay,
+    on: typeof b.on === 'boolean' ? b.on : o.on
+  };
+  if (b.pts !== undefined) {
+    if (!Array.isArray(b.pts) || b.pts.length < 3 || b.pts.length > 100) throw new HttpError(400, 'A cerca precisa de 3 a 100 pontos.');
+    const r6 = x => (num(x) === null ? null : Math.round(num(x) * 1e6) / 1e6);
+    f.pts = b.pts.map(q => [r6(q && q[0]), r6(q && q[1])]);
+    if (f.pts.some(([a, c]) => !validLat(a) || !validLng(c))) throw new HttpError(400, 'Ponto da cerca fora do mapa.');
+  }
+  if (b.vehicles !== undefined) {
+    if (!Array.isArray(b.vehicles)) throw new HttpError(400, 'Veículos inválidos.');
+    f.vehicles = [...new Set(b.vehicles.map(String))].filter(x => x === '@caminhao' || x === '@van' || db.vehicles.some(v => v.id === x)).slice(0, 50);
+  }
+  if (b.rules && typeof b.rules === 'object') for (const k of ['in', 'out', 'hours', 'stay']) if (typeof b.rules[k] === 'boolean') f.rules[k] = b.rules[k];
+  if (!f.name) f.name = 'Cerca ' + (db.fences.length + (old ? 0 : 1));
+  if (!f.pts.length) throw new HttpError(400, 'Desenhe a cerca no mapa.');
+  return f;
+}
 const cleanSuffix = x => x.replace(/\s+[-–]\s+/g, ', ');
 const withSuffix = q => (db.settings.suffix ? q + ', ' + cleanSuffix(db.settings.suffix) : q);
 
@@ -1152,9 +1179,11 @@ function dispatch(list, quiet) {
   const cfg = wppCfg();
   for (const a of list) {
     let sent = 0;
-    if (!quiet) for (const r of cfg.recipients) if (wpp.send(r.phone, a.text)) sent++;
+    /* Cerca com "Só fora do horário" é justamente para a noite: passa pelo horário de silêncio. */
+    const hush = quiet && !a.urgent;
+    if (!hush) for (const r of cfg.recipients) if (wpp.send(r.phone, a.text)) sent++;
     const v = db.vehicles.find(x => x.id === a.vehicleId);
-    (db.alertLog = db.alertLog || []).unshift({ at: a.at, kind: a.kind, vehicle: v ? v.name : '', detail: a.detail, status: quiet ? 'silencio' : sent ? 'enviado' : 'sem_destino' });
+    (db.alertLog = db.alertLog || []).unshift({ at: a.at, kind: a.kind, vehicle: v ? v.name : '', detail: a.detail, status: hush ? 'silencio' : sent ? 'enviado' : 'sem_destino' });
   }
   db.alertLog.length = Math.min(db.alertLog.length, 100);
   persist();
@@ -1163,7 +1192,7 @@ function alertPosition(v, rec) {
   try {
     const cfg = wppCfg(), t = today(), now = Date.now(), quiet = Alerts.inQuiet(cfg, now);
     const dels = db.deliveries.filter(d => d.vehicleId === v.id && d.date === t);
-    dispatch(alerts.onPosition(cfg, v, rec, { depots: db.depots, deliveries: dels }, now, quiet), quiet);
+    dispatch(alerts.onPosition(cfg, v, rec, { depots: db.depots, deliveries: dels, fences: db.fences }, now, quiet), quiet);
   } catch (e) { console.error('Alertas: ' + e.message); }
 }
 setInterval(() => {
@@ -1301,6 +1330,7 @@ async function historyOf(vid, from, to) {
     vehicle: { id: v.id, name: v.name, plate: v.plate, driver: v.driver || '', kind: v.kind || 'van' },
     vehicles: db.vehicles.map((x, i) => ({ id: x.id, name: x.name, plate: x.plate, index: i, active: x.active !== false })),
     depots: db.depots.map(d => ({ id: d.id, name: d.name, lat: d.lat, lng: d.lng })), depotId: depot ? depot.id : '',
+    fences: db.fences.filter(f => f.on !== false && Alerts.fenceFor(f, v)).map(f => ({ id: f.id, name: f.name, color: f.color, pts: f.pts })),
     points
   };
 }
@@ -1905,6 +1935,19 @@ async function adminApi(req, res, url, p, ses) {
     changed();
     return json(res, 200, publicState());
   }
+  /* Cercas virtuais: área desenhada no mapa que avisa no WhatsApp quando o veículo entra, sai ou fica muito tempo. */
+  if (p === '/api/fences' && m === 'POST') {
+    if (db.fences.length >= 50) throw new HttpError(400, 'Limite de 50 cercas.');
+    const f = { id: uid(), ...fenceBody(await readBody(req, 20000), null) };
+    db.fences.push(f); changed();
+    return json(res, 201, f);
+  }
+  if ((mm = p.match(/^\/api\/fences\/([a-f0-9]{12})$/))) {
+    const f = db.fences.find(x => x.id === mm[1]);
+    if (!f) throw new HttpError(404, 'Cerca não encontrada.');
+    if (m === 'PUT') { Object.assign(f, fenceBody(await readBody(req, 20000), f)); changed(); return json(res, 200, f); }
+    if (m === 'DELETE') { db.fences = db.fences.filter(x => x !== f); changed(); return json(res, 200, { ok: true }); }
+  }
   if (p === '/api/depots' && m === 'POST') {
     const b = await readBody(req);
     const place = await depotPlace(b, true);
@@ -2313,6 +2356,7 @@ function migrate() {
   if (db.summary && !db.summary.date) db.summary.date = t;
   /* Versão com um depósito só: ele vira o depósito principal. */
   if (!Array.isArray(db.depots)) db.depots = [];
+  if (!Array.isArray(db.fences)) db.fences = [];
   if (!db.depots.length && db.depot && validLat(num(db.depot.lat)) && validLng(num(db.depot.lng))) db.depots.push({ id: uid(), name: 'Depósito principal', address: db.depot.address || '', lat: db.depot.lat, lng: db.depot.lng, label: db.depot.label || db.depot.address || '' });
   delete db.depot;
   if (!Array.isArray(db.users)) db.users = [];

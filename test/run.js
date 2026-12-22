@@ -778,6 +778,27 @@ const fetch = async (url, opt = {}) => {
     assert.strictEqual(A2.onPosition(ck, { id: 'v9', name: 'VAN' }, pos(0, -23.36, -47.47, 75), ctx, t0).length, 0, 'van a 75 com limite 80 não avisa');
     assert.ok(/limite deste veículo: 60/.test(A2.onPosition(ck, tr1, pos(0, -23.36, -47.47, 65), ctx, t0)[0].text));
     ok('alerta de velocidade: limite por tipo (van x caminhão) e limite próprio por veículo');
+    // cercas: entrou/saiu, só fora do horário, tempo dentro, para quem vale
+    {
+      const MIN = 60000;
+      const sq = [[-22.80, -50.22], [-22.80, -50.20], [-22.78, -50.20], [-22.78, -50.22]];
+      assert.ok(AL.insidePoly({ lat: -22.79, lng: -50.21 }, sq) && !AL.insidePoly({ lat: -22.77, lng: -50.21 }, sq));
+      const F = { id: 'f1', name: 'Depósito', pts: sq, vehicles: [], rules: { in: true, out: true, hours: false, stay: true }, h1: '07:00', h2: '18:00', stay: 30 };
+      const A3x = AL.createAlerts(), tv = { id: 'fv', name: 'LUCAS', plate: 'TKH3I61', kind: 'caminhao' }, T = Date.parse('2026-12-22T10:00:00-03:00');
+      const at = (min, lat, sp = 40) => ({ at: T + min * MIN, lat, lng: -50.21, speed: sp, ignition: true, address: '' });
+      const run = (min, lat, f = F, v = tv) => A3x.onPosition({ ...cfg, speed: { ...cfg.speed, on: false }, stop: { ...cfg.stop, on: false } }, v, at(min, lat), { fences: [f] }, T + min * MIN).filter(x => x.kind === 'cerca');
+      assert.strictEqual(run(0, -22.79).length, 0, 'primeira posição só marca');
+      const o = run(1, -22.77); assert.strictEqual(o.length, 1); assert.ok(/Saiu de Depósito às 10:01/.test(o[0].text) && !o[0].urgent);
+      assert.ok(/Entrou em Depósito/.test(run(2, -22.79)[0].text));
+      assert.strictEqual(run(20, -22.79).length, 0); assert.ok(/há 30 min/.test(run(32, -22.79)[0].text), 'tempo dentro'); assert.strictEqual(run(40, -22.79).length, 0, 'uma vez só');
+      const night = { ...F, id: 'f2', rules: { in: false, out: true, hours: true, stay: false } }, B = AL.createAlerts();
+      const rn = (min, lat, base) => B.onPosition({ ...cfg, speed: { ...cfg.speed, on: false }, stop: { ...cfg.stop, on: false } }, tv, { ...at(min, lat), at: base + min * MIN }, { fences: [night] }, base + min * MIN).filter(x => x.kind === 'cerca');
+      rn(0, -22.79, T); assert.strictEqual(rn(1, -22.77, T).length, 0, 'saiu no expediente: nada');
+      const N = Date.parse('2026-12-22T23:00:00-03:00'); rn(2, -22.79, N); const nn = rn(3, -22.77, N);
+      assert.strictEqual(nn.length, 1); assert.ok(nn[0].urgent && /fora do horário/.test(nn[0].text), 'à noite avisa e passa pelo silêncio');
+      assert.ok(AL.fenceFor({ vehicles: ['@caminhao'] }, tv) && !AL.fenceFor({ vehicles: ['@van'] }, tv) && !AL.fenceFor({ vehicles: ['outro'] }, tv) && AL.fenceFor({ vehicles: [] }, tv));
+    }
+    ok('cercas: entrou, saiu, tempo dentro, só fora do horário e para quem vale');
     // parada longe de tudo: avisa uma vez depois de 15 min; no cliente ou no depósito não avisa
     for (let m = 20; m <= 34; m++) assert.strictEqual(A.onPosition(cfg, v, pos(m, -23.30, -47.60, 0), ctx, t0 + m * 60000).length, 0);
     out = A.onPosition(cfg, v, pos(35, -23.30, -47.60, 0), ctx, t0 + 35 * 60000); assert.strictEqual(out.length, 1); assert.ok(/Parado há 15 min, desde 21:27/.test(out[0].text));
@@ -947,6 +968,18 @@ const fetch = async (url, opt = {}) => {
       assert.strictEqual((await rawFetch(base + '/api/tv/' + tvl.path.slice(4) + 'x', { redirect: 'manual' })).status, 401, 'código mal formado cai no login');
       assert.strictEqual((await call('DELETE', '/api/tv-links/' + tvl.id)).status, 200); assert.strictEqual((await rawFetch(base + '/api/tv/' + tvl.path.slice(4))).status, 404);
       ok('tela de TV: link sem login, só o resumo do dia, e cancelar derruba na hora');
+      // cercas pela API: cria, valida, aparece no estado, consulta não altera
+      const sqp = [[-22.80, -50.22], [-22.80, -50.20], [-22.78, -50.20]];
+      assert.strictEqual((await call('POST', '/api/fences', { name: 'X', pts: [[1, 2], [3, 4]] })).status, 400, 'menos de 3 pontos');
+      assert.strictEqual((await call('POST', '/api/fences', { name: 'X', pts: [[1, 2], [3, 4], ['a', 5]] })).status, 400, 'ponto inválido');
+      const fc = (await call('POST', '/api/fences', { name: 'Depósito', pts: sqp, vehicles: [v1.id, 'naoexiste', '@caminhao'], rules: { in: true, out: false }, color: '#d4351c' })).body;
+      assert.ok(fc.id && fc.name === 'Depósito' && fc.color === '#d4351c' && fc.rules.in && !fc.rules.out); assert.deepStrictEqual(fc.vehicles, [v1.id, '@caminhao']);
+      assert.ok((await call('GET', '/api/state')).body.fences.some(f => f.id === fc.id));
+      assert.ok((await (await vf('GET', '/api/state')).json()).fences.some(f => f.id === fc.id), 'consulta vê as cercas');
+      assert.strictEqual((await vf('PUT', '/api/fences/' + fc.id, { name: 'Z' })).status, 403); assert.strictEqual((await vf('DELETE', '/api/fences/' + fc.id)).status, 403);
+      assert.strictEqual((await call('PUT', '/api/fences/' + fc.id, { on: false, name: 'Pátio' })).body.name, 'Pátio');
+      assert.strictEqual((await call('DELETE', '/api/fences/' + fc.id)).status, 200); assert.ok(!(await call('GET', '/api/state')).body.fences.length);
+      ok('cercas pela API: cria, valida, edita, exclui; consulta só vê');
       {
         const ac = new AbortController(), rs = await rawFetch(base + '/api/events', { headers: { Cookie: vis.cookie }, signal: ac.signal }), rd = rs.body.getReader(), dec = new TextDecoder(); let buf = '';
         const until = async n => { while ((buf.match(/event: state/g) || []).length < n) buf += dec.decode((await rd.read()).value); };

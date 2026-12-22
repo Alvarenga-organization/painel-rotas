@@ -59,6 +59,7 @@
         <button class="edit" role="tab" id="t-imp" aria-selected="false" aria-controls="p-imp" type="button">Clientes</button>
         <button role="tab" id="t-cmap" aria-selected="false" aria-controls="p-cmap" type="button">Mapa de clientes</button>
         <button role="tab" id="t-veh" aria-selected="false" aria-controls="p-veh" type="button">Frota</button>
+          <button role="tab" id="t-fen" aria-selected="false" aria-controls="p-fen" type="button">Cercas</button>
         <button class="edit" role="tab" id="t-users" aria-selected="false" aria-controls="p-users" type="button">Usuários</button>
       </div>
 
@@ -262,6 +263,36 @@
           <p class="hint">Remove todos os clientes do cadastro. As entregas já criadas continuam.</p>
           <div><button class="btn small" id="btn-reg-clear" type="button">Apagar cadastro de clientes</button></div>
         </div>
+      </div>
+
+      <div class="panel" id="p-fen" role="tabpanel" aria-labelledby="t-fen" hidden>
+        <p class="hint">Área desenhada no mapa que avisa no WhatsApp quando um veículo entra, sai ou fica muito tempo dentro. Os avisos vão para a lista da página Alertas no WhatsApp.</p>
+        <div class="inline wrap" style="align-items:center;justify-content:space-between">
+          <label class="chk"><input type="checkbox" id="fen-show" checked> Mostrar cercas no mapa</label>
+          <button class="edit btn primary" id="fen-new" type="button">+ Nova cerca</button>
+        </div>
+        <div id="fen-list" style="display:grid;gap:8px"></div>
+        <form class="edit card" id="fen-form" autocomplete="off" hidden>
+          <h3 id="fen-title">Nova cerca</h3>
+          <p class="hint" id="fen-pts"></p>
+          <div class="field"><label for="fen-name">Nome</label><input id="fen-name" maxlength="40" placeholder="Ex.: Região de entrega, Posto, Depósito"></div>
+          <div class="field"><span class="lblx">Cor</span><div class="fcolors" id="fen-colors"></div></div>
+          <div class="field"><span class="lblx">Vale para</span><div class="fchips" id="fen-vehs"></div></div>
+          <div class="field"><span class="lblx">Avisar no WhatsApp quando</span>
+            <label class="chk"><input type="checkbox" id="fen-in"> Entrar na área</label>
+            <label class="chk"><input type="checkbox" id="fen-out" checked> Sair da área</label>
+            <label class="chk"><input type="checkbox" id="fen-hours"> Só fora do horário (passa pelo horário de silêncio)</label>
+            <div class="inline wrap fsub" id="fen-hours-x"><span>Expediente das</span><input type="time" id="fen-h1" value="07:00" aria-label="Início do expediente"><span>às</span><input type="time" id="fen-h2" value="18:00" aria-label="Fim do expediente"></div>
+            <label class="chk"><input type="checkbox" id="fen-stay"> Ficar dentro muito tempo</label>
+            <div class="inline wrap fsub" id="fen-stay-x"><span>Mais de</span><input type="number" id="fen-stay-min" min="5" max="600" value="30" aria-label="Minutos dentro"><span>min</span></div>
+          </div>
+          <div class="inline wrap">
+            <button class="btn primary" type="submit" style="flex:1">Salvar cerca</button>
+            <button class="btn" id="fen-redraw" type="button">Redesenhar</button>
+            <button class="btn" id="fen-cancel" type="button">Cancelar</button>
+          </div>
+          <p class="hint" id="fen-msg" role="status"></p>
+        </form>
       </div>
 
       <div class="panel" id="p-users" role="tabpanel" aria-labelledby="t-users" hidden>
