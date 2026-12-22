@@ -90,7 +90,7 @@ $('#add').addEventListener('submit', async e => {
 });
 
 const RULES = [
-  { k: 'speed', title: 'Velocidade acima do limite', desc: 'Uma mensagem por veículo a cada 15 min, mesmo que continue acima.', label: 'Acima de', f: 'limit', type: 'number', unit: 'km/h', min: 30, max: 150 },
+  { k: 'speed', title: 'Velocidade acima do limite', desc: 'Um limite para van e outro para caminhão (o tipo vem da Frota). Uma mensagem por veículo a cada 15 min, mesmo que continue acima.', label: 'Acima de', f: 'limit', type: 'number', unit: 'km/h', min: 30, max: 150 },
   { k: 'stop', title: 'Parada fora do plano', desc: 'Parado longe do depósito e dos clientes do dia. Paradas nos clientes não avisam.', label: 'Por mais de', f: 'min', type: 'number', unit: 'min', min: 5, max: 240 },
   { k: 'depart', title: 'Veículo não saiu do depósito', desc: 'De segunda a sábado, só para veículos com entregas no dia.', label: 'Até as', f: 'time', type: 'time' },
   { k: 'quiet', title: 'Horário de silêncio', desc: 'Fora desse horário nada é enviado; o alerta fica registrado abaixo.', label: 'Enviar das', f: 'from', type: 'time', f2: 'to' }
@@ -99,9 +99,33 @@ async function saveRule(k, patch) {
   try { S.config = await api('PUT', '/api/whatsapp/config', { [k]: patch }); renderRules(); say('#rule-msg', 'Salvo.', true); }
   catch (e) { say('#rule-msg', e.message); renderRules(); }
 }
+/* Velocidade: um limite por tipo (van, caminhão) e, se precisar, um limite próprio por veículo. */
+const KIND_LABEL = { van: 'Van', caminhao: 'Caminhão' };
+let ownOpen = null;
+function speedExtra(c) {
+  const num = (val, label, on, extra) => h('input', { type: 'number', min: 30, max: 150, value: val == null ? '' : val, 'aria-label': label, ...extra, onchange: on });
+  const kinds = h('div', { class: 'lims' },
+    h('label', { class: 'val' }, 'Van acima de', num(c.limit, 'Limite para van', e => saveRule('speed', { limit: Number(e.target.value) })), h('span', {}, 'km/h')),
+    h('label', { class: 'val' }, 'Caminhão acima de', num((c.byKind || {}).caminhao || c.limit, 'Limite para caminhão', e => saveRule('speed', { byKind: { caminhao: Number(e.target.value) } })), h('span', {}, 'km/h')));
+  const vs = S.vehicles || [];
+  if (ownOpen === null) ownOpen = Object.keys(c.byVehicle || {}).some(id => vs.some(v => v.id === id));
+  const own = h('details', { class: 'own', open: ownOpen ? true : null, ontoggle: e => { ownOpen = e.target.open; } },
+    h('summary', {}, 'Limite próprio por veículo (opcional)'),
+    h('p', { class: 'hint' }, 'Deixe em branco para usar o limite do tipo.'),
+    ...vs.map(v => {
+      const kindLim = v.kind === 'caminhao' ? ((c.byKind || {}).caminhao || c.limit) : c.limit;
+      return h('label', { class: 'val vrow' }, h('b', {}, v.name), h('small', {}, (KIND_LABEL[v.kind] || 'Van') + (v.plate ? ' · ' + v.plate : '')),
+        num((c.byVehicle || {})[v.id], 'Limite próprio de ' + v.name, e => saveRule('speed', { byVehicle: { [v.id]: e.target.value === '' ? null : Number(e.target.value) } }), { placeholder: String(kindLim) }), h('span', {}, 'km/h'));
+    }));
+  return h('div', { class: 'sx' }, kinds, vs.length ? own : null);
+}
 function renderRules() {
   $('#rules').replaceChildren(...RULES.map(r => {
     const c = S.config[r.k];
+    if (r.k === 'speed') return h('div', { class: 'rule rule-speed' },
+      h('button', { class: 'sw', type: 'button', role: 'switch', 'aria-checked': String(!!c.on), 'aria-label': r.title, onclick: () => saveRule(r.k, { on: !c.on }) }, h('i', { 'aria-hidden': 'true' })),
+      h('div', { class: 'txt' }, h('b', {}, r.title), h('span', {}, r.desc)),
+      speedExtra(c));
     const inp = (f, extra) => h('input', { type: r.type, value: c[f], min: r.min, max: r.max, 'aria-label': r.title + ': ' + (f === 'to' ? 'até' : r.label), ...extra, onchange: e => saveRule(r.k, { [f]: r.type === 'number' ? Number(e.target.value) : e.target.value }) });
     return h('div', { class: 'rule' },
       h('button', { class: 'sw', type: 'button', role: 'switch', 'aria-checked': String(!!c.on), 'aria-label': r.title, onclick: () => saveRule(r.k, { on: !c.on }) }, h('i', { 'aria-hidden': 'true' })),
