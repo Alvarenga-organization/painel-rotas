@@ -3,34 +3,86 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Entrar · Painel de Rotas</title>
+<title>Entrar · Rastro</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.png" sizes="64x64" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#08182a">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap">
 <style>
-:root{--bg:#eef1f3;--surface:#fff;--ink:#12202b;--muted:#566673;--line:#c9d2d9;--accent:#1456d6;--accent-ink:#fff;--bad:#b3261e;color-scheme:light}
-@media (prefers-color-scheme: dark){:root{--bg:#0e1720;--surface:#16222d;--ink:#e7eef3;--muted:#93a4b1;--line:#35485a;--accent:#6aa2ff;--accent-ink:#0b1722;--bad:#ff8f80;color-scheme:dark}}
+:root{--bg:#eef3f6;--surface:#fff;--ink:#08182a;--muted:#4d6578;--line:#c6d3dc;--accent:#0a7f90;--accent-ink:#fff;--bad:#b3261e;color-scheme:light;
+  --night:#08182a;--night2:#0d2236;--ice:#eaf6f8;--cyan:#36d6e7;--past:#5f7d95;--soft:#b2c7d5}
+@media (prefers-color-scheme: dark){:root{--bg:#0b1824;--surface:#10202e;--ink:#eaf6f8;--muted:#9db6c8;--line:#23415d;--accent:#36d6e7;--accent-ink:#08182a;--bad:#ff8f80;color-scheme:dark}}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:20px;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
-main{width:100%;max-width:380px;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:28px 24px}
-svg{width:44px;height:44px;display:block;margin-bottom:14px}
-h1{font-size:24px;line-height:1.15;margin:0 0 4px}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);background:var(--bg);color:var(--ink);font:16px/1.45 Inter,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+.brand{background:var(--night);color:var(--ice);padding:56px clamp(28px,6vw,80px);display:flex;flex-direction:column;justify-content:space-between;gap:40px}
+.lockup{display:flex;align-items:center;gap:20px}
+.lockup svg{width:clamp(110px,12vw,170px);height:auto;flex:none}
+.wm{font:500 clamp(30px,4vw,52px)/1 Unbounded,sans-serif;letter-spacing:.14em}
+.tag{margin:22px 0 0;font-size:clamp(18px,1.7vw,22px);line-height:1.4;color:var(--soft);max-width:34ch;text-wrap:balance}
+.mark path,.mark circle{fill:none;stroke-linecap:round}
+.mk-past{stroke:var(--past);stroke-width:15;stroke-dasharray:1 22}
+.mk-now{stroke:var(--ice);stroke-width:15}
+.mk-dot{fill:var(--cyan)!important;stroke:none}
+.mk-next{stroke:var(--cyan);stroke-width:5;stroke-dasharray:1 9}
+.mk-ring{stroke:var(--cyan);stroke-width:5}
+.tempos{list-style:none;margin:0;padding:0;display:grid;gap:18px;max-width:460px}
+.tempos li{display:grid;grid-template-columns:56px minmax(0,1fr);gap:14px;align-items:start}
+.tempos svg{width:56px;height:24px;margin-top:2px}
+.tempos b{display:block;font:500 12px 'IBM Plex Mono',monospace;letter-spacing:.1em;color:var(--ice);margin-bottom:2px}
+.tempos span{font-size:15px;line-height:1.5;color:var(--soft)}
+.foot-brand{font:500 12px 'IBM Plex Mono',monospace;letter-spacing:.08em;color:#8aa6bd}
+.side{display:grid;place-items:center;padding:32px 20px}
+main{width:100%;max-width:380px}
+h1{font:600 26px/1.15 Inter,sans-serif;margin:0 0 4px;letter-spacing:-.01em}
 p{margin:0;color:var(--muted);font-size:15px}
-form{display:grid;gap:16px;margin-top:22px}
+form{display:grid;gap:16px;margin-top:24px}
 label{display:grid;gap:6px;font-weight:600;font-size:15px}
-input{font:16px system-ui,sans-serif;width:100%;min-height:48px;padding:10px 12px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+input{font:16px Inter,system-ui,sans-serif;width:100%;min-height:48px;padding:10px 12px;border-radius:9px;border:1px solid var(--line);background:var(--surface);color:var(--ink)}
 .pw{position:relative;display:block}
 .pw input{padding-right:92px}
-.pw button{position:absolute;right:4px;top:4px;min-height:40px;padding:0 12px;border:0;background:none;color:var(--accent);font:600 14px system-ui,sans-serif;cursor:pointer}
-.go{min-height:50px;border:0;border-radius:10px;background:var(--accent);color:var(--accent-ink);font:600 17px system-ui,sans-serif;cursor:pointer}
+.pw button{position:absolute;right:4px;top:4px;min-height:40px;padding:0 12px;border:0;background:none;color:var(--accent);font:600 14px Inter,system-ui,sans-serif;cursor:pointer}
+.go{min-height:50px;border:0;border-radius:10px;background:var(--night);color:var(--ice);font:600 17px Inter,system-ui,sans-serif;cursor:pointer}
+@media (prefers-color-scheme: dark){.go{background:var(--cyan);color:var(--night)}}
 .go[disabled]{opacity:.6}
 input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #err{color:var(--bad);font-weight:600}
 #err:empty{display:none}
 .foot{font-size:14px;margin-top:18px}
+@media (max-width:860px){
+  body{grid-template-columns:minmax(0,1fr);align-content:start}
+  .brand{padding:28px 22px 26px;gap:22px}
+  .lockup{gap:14px}.lockup svg{width:84px}
+  .wm{font-size:28px}
+  .tag{margin-top:14px;font-size:16px}
+  .tempos{gap:10px}.tempos li{grid-template-columns:44px minmax(0,1fr);gap:10px}.tempos svg{width:44px;height:20px}
+  .tempos span{font-size:14px}
+  .side{padding:28px 20px 40px;place-items:start center}
+}
 </style>
 </head>
 <body>
+<section class="brand" aria-label="Rastro">
+  <div>
+    <div class="lockup">
+      <svg class="mark" viewBox="0 0 210 160" aria-hidden="true"><path class="mk-past" d="M34 150V100"/><path class="mk-now" d="M34 100V82c0-32 22-48 54-48h16"/><circle class="mk-dot" cx="122" cy="34" r="16"/><path class="mk-next" d="M150 34h26"/><circle class="mk-ring" cx="194" cy="34" r="10"/></svg>
+      <span class="wm">RASTRO</span>
+    </div>
+    <p class="tag">O caminho de ontem desenha a rota de amanhã.</p>
+  </div>
+  <ul class="tempos">
+    <li><svg viewBox="0 0 56 24" aria-hidden="true"><path d="M6 12H50" stroke="#5f7d95" stroke-width="6" stroke-linecap="round" stroke-dasharray="1 11" fill="none"/></svg><div><b>PASSADO</b><span>Todo trajeto fica guardado: o histórico de cada veículo, ponto a ponto.</span></div></li>
+    <li><svg viewBox="0 0 56 24" aria-hidden="true"><path d="M5 12H34" stroke="#eaf6f8" stroke-width="6" stroke-linecap="round" fill="none"/><circle cx="45" cy="12" r="7" fill="#36d6e7"/></svg><div><b>AGORA</b><span>Onde cada veículo está neste momento, atualizado a cada poucos segundos.</span></div></li>
+    <li><svg viewBox="0 0 56 24" aria-hidden="true"><path d="M5 12H34" stroke="#36d6e7" stroke-width="3" stroke-linecap="round" stroke-dasharray="1 6" fill="none"/><circle cx="45" cy="12" r="6" stroke="#36d6e7" stroke-width="3" fill="none"/></svg><div><b>PRÓXIMO</b><span>A próxima entrega já planejada, com o horário previsto de chegada.</span></div></li>
+  </ul>
+  <p class="foot-brand">DESENVOLVIDO POR ERIC ALVARENGA</p>
+</section>
+<div class="side">
 <main>
-  <svg viewBox="0 0 44 44" aria-hidden="true"><path d="M22 42C18 32 7 26 7 16a15 15 0 0 1 30 0c0 10-11 16-15 26z" fill="var(--accent)"/><circle cx="22" cy="16" r="6" fill="var(--surface)"/></svg>
-  <h1>Painel de Rotas</h1>
+  <h1>Entrar</h1>
   <p id="sub">Entre com o seu usuário.</p>
   <form id="f">
     <label>Login<input id="login" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="60" required autofocus></label>
@@ -40,6 +92,7 @@ input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline
   </form>
   <p class="foot">O acesso vale 7 dias. Depois, entre de novo.</p>
 </main>
+</div>
 <script>
 'use strict';
 const $ = s => document.querySelector(s);

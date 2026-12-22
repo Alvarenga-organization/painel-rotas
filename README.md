@@ -1,4 +1,4 @@
-# Painel de Rotas
+# Rastro (Painel de Rotas)
 
 Sistema para roteirizar entregas, ver os veículos no mapa em tempo real e importar a planilha do seu sistema.
 
