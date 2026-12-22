@@ -921,6 +921,19 @@ const fetch = async (url, opt = {}) => {
       const snap = JSON.stringify((await call('GET', '/api/state')).body.deliveries);
       for (const w of writes.concat('PATCH /api/vehicles/' + v1.id, 'DELETE /api/vehicles/' + v1.id, 'DELETE /api/deliveries/' + first.id, 'PATCH /api/users/' + uChefe.id, 'GET /api/users', 'GET /api/clients/list', 'PUT /api/clients/abc', 'GET /api/geocode?q=rua', 'GET /api/driver/' + tok, 'POST /api/driver/' + tok + '/deliver', 'POST /api/driver/' + tok + '/depot')) { const [m, p] = w.split(' '); assert.strictEqual((await vf(m, p, m === 'GET' ? null : {})).status, 403, w); }
       assert.strictEqual(JSON.stringify((await call('GET', '/api/state')).body.deliveries), snap); assert.strictEqual((await vf('GET', '/m/' + tok)).headers.get('location'), '/'); ok('usuário de consulta vê o painel e não consegue alterar nada (' + writes.length + ' ações testadas)');
+      // tela de TV: link com código, sem login, só leitura do resumo; consulta não cria; cancelar derruba na hora
+      assert.strictEqual((await vf('POST', '/api/tv-links', { name: 'X' })).status, 403); assert.strictEqual((await vf('GET', '/api/tv-links')).status, 403);
+      const tvl = (await call('POST', '/api/tv-links', { name: 'TV da expedição' })).body; assert.match(tvl.path, /^\/tv\/[a-f0-9]{48}$/); assert.strictEqual(tvl.key, undefined);
+      assert.strictEqual((await call('GET', '/api/tv-links')).body[0].name, 'TV da expedição');
+      const tvPage = await rawFetch(base + tvl.path, { redirect: 'manual' }); assert.strictEqual(tvPage.status, 200); assert.match(await tvPage.text(), /Rastro na TV/);
+      for (const f of ['/tv.js', '/tv.css']) assert.strictEqual((await rawFetch(base + f, { redirect: 'manual' })).status, 200, f);
+      const tvRes = await rawFetch(base + '/api/tv/' + tvl.path.slice(4)); assert.strictEqual(tvRes.status, 200); const tvTxt = await tvRes.text(), tvd = JSON.parse(tvTxt);
+      assert.ok(tvd.kpis && typeof tvd.kpis.total === 'number' && Array.isArray(tvd.vehicles) && Array.isArray(tvd.events) && tvd.vehicles.length);
+      assert.ok(!tvTxt.includes(tok) && !/"token"|"phone"|recipients|password/.test(tvTxt), 'nada de link de motorista, telefones ou senhas');
+      assert.strictEqual((await rawFetch(base + '/api/tv/' + 'a'.repeat(48))).status, 404); assert.strictEqual((await rawFetch(base + '/tv/' + 'a'.repeat(48), { redirect: 'manual' })).status, 404);
+      assert.strictEqual((await rawFetch(base + '/api/tv/' + tvl.path.slice(4) + 'x', { redirect: 'manual' })).status, 401, 'código mal formado cai no login');
+      assert.strictEqual((await call('DELETE', '/api/tv-links/' + tvl.id)).status, 200); assert.strictEqual((await rawFetch(base + '/api/tv/' + tvl.path.slice(4))).status, 404);
+      ok('tela de TV: link sem login, só o resumo do dia, e cancelar derruba na hora');
       {
         const ac = new AbortController(), rs = await rawFetch(base + '/api/events', { headers: { Cookie: vis.cookie }, signal: ac.signal }), rd = rs.body.getReader(), dec = new TextDecoder(); let buf = '';
         const until = async n => { while ((buf.match(/event: state/g) || []).length < n) buf += dec.decode((await rd.read()).value); };

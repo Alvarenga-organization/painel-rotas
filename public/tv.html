@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Rastro na TV</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600&family=IBM+Plex+Mono:wght@500&family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/tv.css">
+</head>
+<body>
+<div id="stage">
+  <header class="top">
+    <div class="brand"><svg viewBox="0 0 210 160" aria-hidden="true"><path class="mk-past" d="M34 150V100"/><path class="mk-now" d="M34 100V82c0-32 22-48 54-48h16"/><circle class="mk-dot" cx="122" cy="34" r="16"/><path class="mk-next" d="M150 34h26"/><circle class="mk-ring" cx="194" cy="34" r="10"/></svg><span>RASTRO</span></div>
+    <div class="day"><small>Operação de hoje</small><b id="today">--</b></div>
+    <div class="live" id="live"><i></i><span id="livetxt">Conectando...</span></div>
+    <div class="clock" id="clock">--:--</div>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi hero"><small>Entregas do dia</small><div class="v"><span id="k-done">0</span><span class="u" id="k-total">de 0</span></div><div class="bar"><i id="k-bar"></i></div><div class="sub" id="k-dsub"></div></div>
+    <div class="kpi"><small>Veículos em rota</small><div class="v"><span id="k-road">0</span><span class="u" id="k-act">de 0</span></div><div class="sub" id="k-rsub"></div></div>
+    <div class="kpi"><small>Km rodados</small><div class="v"><span id="k-km">0</span><span class="u">km</span></div><div class="sub" id="k-ksub"></div></div>
+    <div class="kpi"><small>Saída do depósito</small><div class="v" id="k-dep">--:--</div><div class="sub" id="k-psub"></div></div>
+    <div class="kpi" id="k-alert"><small>Alertas hoje</small><div class="v" id="k-al">0</div><div class="sub" id="k-asub"></div></div>
+  </section>
+
+  <section class="mid">
+    <div class="map"><div id="map"></div><span class="lbl">Onde estão agora</span>
+      <div class="legend"><span><i style="background:var(--ok)"></i>entregue</span><span><i style="background:var(--warn)"></i>a entregar</span><span><i style="background:var(--bad)"></i>não entregue</span></div>
+    </div>
+    <div class="list"><h2>Veículos</h2><div id="vehs"></div><div class="pace" id="pace"><h2>Ritmo do dia · entregas por hora</h2><div class="bars" id="bars"></div></div></div>
+  </section>
+
+  <footer class="ticker"><b>Últimos eventos</b><div class="tk"><div id="tk"></div></div></footer>
+</div>
+<div class="offline" id="offline" hidden>Sem conexão com o servidor. Tentando de novo...</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/tv.js"></script>
+</body>
+</html>

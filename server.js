@@ -1306,6 +1306,112 @@ async function historyOf(vid, from, to) {
 }
 setInterval(() => hist.prune().catch(e => console.error('Histórico: limpeza falhou (' + e.message + ').')), 6 * 3600000).unref();
 
+/* ---------------- tela de TV ----------------
+   Uma TV na parede mostra os indicadores do dia sem ninguém entrar com senha: o administrador
+   gera um link com código (/tv/CÓDIGO) e pode cancelar quando quiser. A tela só lê um resumo:
+   nada de telefones, links dos motoristas ou configurações. */
+const Trajeto = require('./public/trajeto.js');
+const TV_MAX = 10;
+const tvLinks = () => (db.tvLinks = Array.isArray(db.tvLinks) ? db.tvLinks : []);
+const tvByKey = k => tvLinks().find(x => x.key === k) || null;
+const tvTrackCache = new Map();
+/* Trajeto do dia do veículo (km, saída do depósito), recalculado no máximo a cada minuto. */
+async function tvTrack(v, day) {
+  const plate = A3.plateKey(v.plate), c = tvTrackCache.get(v.id);
+  if (c && c.day === day && Date.now() - c.at < 60000) return c;
+  let km = 0, departAt = null;
+  if (plate) {
+    try {
+      const pts = cleanTrack(await hist.day(plate, day));
+      const A = Trajeto.analyze({ points: pts, depots: db.depots, deliveries: [], plan: null });
+      if (A.pts.length) km = Trajeto.stats(A.pts, A.pts[0].t, Infinity, 999).km;
+      departAt = A.departAt;
+    } catch (e) { if (c) return c; }
+  }
+  const out = { day, at: Date.now(), km, departAt };
+  tvTrackCache.set(v.id, out);
+  return out;
+}
+function tvState(v) {
+  const t = v.posSource === 'rastreador' ? v.tracker : null;
+  if (!v.updatedAt) return 'sem_sinal';
+  const age = Date.now() - v.updatedAt;
+  if (t) {
+    const off = t.speed === 0 && t.ignition !== true;
+    if (Date.now() - t.seen > 15 * 60000 || age > (off ? 24 * 3600000 : 30 * 60000)) return 'sem_sinal';
+    if (t.speed > 0) return 'andando';
+    if (nearDepot(t)) return 'deposito';
+    return t.ignition === false ? 'desligado' : 'parado';
+  }
+  return age > 15 * 60000 ? 'sem_sinal' : 'celular';
+}
+async function tvData() {
+  const day = today(), now = Date.now(), cfg = wppCfg();
+  const vehs = db.vehicles.filter(v => v.active !== false);
+  const dels = db.deliveries.filter(d => d.date === day && vehs.some(v => v.id === d.vehicleId));
+  const tracks = await Promise.all(vehs.map(v => tvTrack(v, day)));
+  const vehicles = vehs.map((v, i) => {
+    const mine = dels.filter(d => d.vehicleId === v.id), t = v.posSource === 'rastreador' ? v.tracker : null;
+    const next = mine.filter(isOpen).sort((a, b) => (a.order || 999) - (b.order || 999))[0];
+    const r = db.routes[routeKey(v.id, day)];
+    return {
+      id: v.id, name: v.name, kind: v.kind || 'van', index: db.vehicles.indexOf(v), state: tvState(v),
+      lat: validLat(num(v.lat)) ? v.lat : null, lng: validLng(num(v.lng)) ? v.lng : null,
+      speed: t && typeof t.speed === 'number' ? t.speed : null, at: v.updatedAt || null, address: t && t.address ? String(t.address).slice(0, 120) : '',
+      next: next ? next.client : '', total: mine.length, done: mine.filter(d => d.status === 'entregue').length, failed: mine.filter(d => d.status === 'nao_entregue').length,
+      km: Math.round(tracks[i].km * 10) / 10, departAt: tracks[i].departAt, plannedKm: r && r.distanceM ? Math.round(r.distanceM / 100) / 10 : null
+    };
+  });
+  const alerts = (db.alertLog || []).filter(a => a.status !== 'simulacao' && dayOf(a.at) === day);
+  const events = [];
+  for (const a of alerts) events.push({ at: a.at, tone: a.kind === 'velocidade' ? 'bad' : 'warn', text: a.vehicle + ' · ' + ({ velocidade: 'a ', parada: '', nao_saiu: 'não saiu do depósito · ' }[a.kind] || '') + a.detail });
+  for (const d of dels) {
+    const v = vehs.find(x => x.id === d.vehicleId);
+    if (d.status === 'entregue' && d.deliveredAt) events.push({ at: d.deliveredAt, tone: 'ok', text: v.name + ' entregou em ' + d.client });
+    if (d.status === 'nao_entregue' && d.failedAt) events.push({ at: d.failedAt, tone: 'bad', text: v.name + ' não entregou em ' + d.client + (d.failReason ? ' · ' + d.failReason : '') });
+  }
+  for (const v of vehicles) if (v.departAt) events.push({ at: v.departAt, tone: 'ok', text: v.name + ' saiu do depósito' });
+  events.sort((a, b) => b.at - a.at);
+  const departs = vehicles.map(v => v.departAt).filter(Boolean);
+  /* Ritmo do dia: entregas feitas em cada hora, das 6h às 19h. */
+  const byHour = Array(14).fill(0);
+  for (const d of dels) if (d.status === 'entregue' && d.deliveredAt) { const hr = Number(new Date(d.deliveredAt).toLocaleString('en-US', { hour: 'numeric', hour12: false, timeZone: TIMEZONE })) % 24; if (hr >= 6 && hr < 20) byHour[hr - 6]++; }
+  const planned = vehicles.reduce((s, v) => s + (v.plannedKm || 0), 0);
+  return {
+    now, day,
+    kpis: {
+      total: dels.length, done: dels.filter(d => d.status === 'entregue').length, failed: dels.filter(d => d.status === 'nao_entregue').length,
+      onRoad: vehicles.filter(v => v.total > 0 && v.state !== 'deposito').length, active: vehicles.length,
+      atDepot: vehicles.filter(v => v.state === 'deposito').length,
+      km: Math.round(vehicles.reduce((s, v) => s + v.km, 0)), plannedKm: planned ? Math.round(planned) : null,
+      firstDepart: departs.length ? Math.min(...departs) : null, departGoal: cfg.depart.on ? cfg.depart.time : null,
+      byHour, alerts: alerts.length, alertsSpeed: alerts.filter(a => a.kind === 'velocidade').length, alertsStop: alerts.filter(a => a.kind === 'parada').length, alertsDepart: alerts.filter(a => a.kind === 'nao_saiu').length
+    },
+    vehicles,
+    deliveries: dels.filter(d => validLat(num(d.lat)) && validLng(num(d.lng))).map(d => ({ lat: d.lat, lng: d.lng, status: d.status, v: db.vehicles.findIndex(x => x.id === d.vehicleId) })),
+    depots: db.depots.map(d => ({ name: d.name, lat: d.lat, lng: d.lng })),
+    events: events.slice(0, 14)
+  };
+}
+async function tvApi(req, res, url, p, ses) {
+  if (p === '/api/tv-links' && req.method === 'GET') return json(res, 200, tvLinks().map(({ key, ...x }) => ({ ...x, path: '/tv/' + key })));
+  if (p === '/api/tv-links' && req.method === 'POST') {
+    const b = await readBody(req, 2000);
+    if (tvLinks().length >= TV_MAX) throw new HttpError(400, 'Já existem ' + TV_MAX + ' telas. Cancele uma antes de criar outra.');
+    const x = { id: uid(), name: str(b.name, 40) || 'TV ' + (tvLinks().length + 1), key: crypto.randomBytes(24).toString('hex'), createdAt: Date.now(), createdBy: ses.user.login, lastSeen: null };
+    tvLinks().push(x); persist();
+    return json(res, 201, { id: x.id, name: x.name, createdAt: x.createdAt, createdBy: x.createdBy, lastSeen: null, path: '/tv/' + x.key });
+  }
+  const m = p.match(/^\/api\/tv-links\/([a-f0-9]{12})$/);
+  if (m && req.method === 'DELETE') {
+    const i = tvLinks().findIndex(x => x.id === m[1]);
+    if (i < 0) throw new HttpError(404, 'Tela não encontrada.');
+    tvLinks().splice(i, 1); persist();
+    return json(res, 200, { ok: true });
+  }
+  throw new HttpError(404, 'Não encontrado.');
+}
+
 /* Liga cada registro ao veículo de mesma placa. */
 function applyTrackers() {
   if (!lastTrackers) return;
@@ -1730,6 +1836,7 @@ async function adminApi(req, res, url, p, ses) {
   if (viewer && !(m === 'GET' && VIEWER_READS.includes(p))) throw new HttpError(403, 'Seu acesso é só para consulta.');
   if (p === '/api/users' || p.startsWith('/api/users/')) return usersApi(req, res, p, ses);
   if (p === '/api/whatsapp' || p.startsWith('/api/whatsapp/')) return whatsappApi(req, res, p, m);
+  if (p === '/api/tv-links' || p.startsWith('/api/tv-links/')) return tvApi(req, res, url, p, ses);
   let mm;
   if (p === '/api/events' && m === 'GET') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -2306,6 +2413,17 @@ const server = http.createServer(async (req, res) => {
     if (p === '/login' && req.method === 'GET') return home ? go(home) : sendFile(res, 'login.html');
     /* Marca (ícones da aba e do celular): aberta, porque a tela de login e o navegador pedem antes de entrar. */
     if (req.method === 'GET' && BRAND_FILES.has(p)) return sendFile(res, p === '/favicon.ico' ? 'favicon.png' : p.slice(1));
+    /* Tela de TV: abre só com o código do link (sem login), e só para ler o resumo do dia. */
+    const tv = p.match(/^\/(tv|api\/tv)\/([a-f0-9]{48})$/);
+    if (tv && req.method === 'GET') {
+      const link = tvByKey(tv[2]);
+      if (!link) { if (tv[1] === 'tv') { res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end('<!doctype html><meta charset="utf-8"><title>Rastro</title><body style="background:#08182a;color:#eaf6f8;font:24px system-ui;display:grid;place-items:center;height:100vh;margin:0">Este link da TV foi cancelado. Gere outro no painel.</body>'); } throw new HttpError(404, 'Link da TV cancelado.'); }
+      if (tv[1] === 'tv') return sendFile(res, 'tv.html');
+      if (!link.lastSeen || Date.now() - link.lastSeen > 10 * 60000) { link.lastSeen = Date.now(); persist(); }
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, await tvData());
+    }
+    if ((p === '/tv.js' || p === '/tv.css') && req.method === 'GET') return sendFile(res, p.slice(1));
     /* Sem login não abre nada: nem o painel, nem o link do motorista, nem os arquivos. */
     if (!ses) {
       if (p.startsWith('/api/')) return json(res, 401, { error: 'Seu acesso terminou. Entre de novo.', login: true });
