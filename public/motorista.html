@@ -9,6 +9,10 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#08182a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Rastro">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <style>
 :root{--bg:#eef1f3;--surface:#fff;--surface2:#f4f7f8;--ink:#12202b;--muted:#566673;--line:#d6dde2;--accent:#36d6e7;--accent-ink:#08182a;--accent-text:#0b7685;--good:#12834f;--alta:#d4351c;--warn:#a55a00;color-scheme:light}
 @media (prefers-color-scheme: dark){:root{--bg:#0e1720;--surface:#16222d;--surface2:#1b2a37;--ink:#e7eef3;--muted:#93a4b1;--line:#2a3b49;--accent:#36d6e7;--accent-ink:#08182a;--accent-text:#36d6e7;--good:#46c488;--alta:#ff7b66;--warn:#f0b35a;color-scheme:dark}}
@@ -403,5 +407,6 @@ $('#btn-logout').addEventListener('click', async () => { if (!confirm('Sair do p
 setInterval(load, 20000);
 load();
 </script>
+<script src="/pwa.js" defer></script>
 </body>
 </html>
