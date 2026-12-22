@@ -134,11 +134,18 @@ const legend = L.control({ position: 'bottomleft' });
 legend.onAdd = () => h('div', { class: 'vleg' }, h('span', {}, h('i', { class: 'own' }), 'Andando (cor do veículo)'), ...[['Parado', ST_COLORS.parado], ['Desligado', ST_COLORS.desligado], ['Sem sinal', NO_SIGNAL]].map(([t, c]) => h('span', {}, h('i', { style: 'background:' + c }), t)));
 legend.addTo(map);
 
-function fitAll() {
+/* Enquadra depósitos, entregas do dia e veículos. Veículo a mais de 80 km de todos os depósitos
+   (ex.: rastreador mostrando outra cidade) só entra com "Ver todos", para o mapa não abrir com meio estado. */
+const kmBetween = (a, b, c, d) => { const r = Math.PI / 180, x = Math.sin((c - a) * r / 2) ** 2 + Math.cos(a * r) * Math.cos(c * r) * Math.sin((d - b) * r / 2) ** 2; return 12742 * Math.asin(Math.sqrt(x)); };
+function fitAll(all) {
   const pts = [];
   S.depots.forEach(dp => pts.push([dp.lat, dp.lng]));
   dayDels().forEach(d => { if (d.geoStatus === 'ok') pts.push([d.lat, d.lng]); });
-  S.vehicles.forEach(v => { if (v.lat != null && v.posSource === 'rastreador' && !signalOf(v).stale) pts.push([v.lat, v.lng]); });
+  S.vehicles.forEach(v => {
+    if (v.lat == null || v.posSource !== 'rastreador' || signalOf(v).stale) return;
+    if (!all && S.depots.length && !S.depots.some(dp => kmBetween(dp.lat, dp.lng, v.lat, v.lng) < 80)) return;
+    pts.push([v.lat, v.lng]);
+  });
   if (pts.length) { map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 15 }); fitted = true; }
 }
 function drawRoutes() {
@@ -212,9 +219,10 @@ function renderKpis() {
   let km = 0; for (const v of S.vehicles) if (routes[v.id] && pendingOf(v).length) km += routes[v.id].distanceM / 1000;
   let eco = '–', ecoS = '';
   if (S.summary && S.summary.date === opDay && S.summary.baselineKm > 0) { const p = Math.round((1 - S.summary.optimizedKm / S.summary.baselineKm) * 100); eco = (p > 0 ? '−' : '+') + Math.abs(p) + '%'; ecoS = 'estimado'; }
-  const item = (t, v, s) => h('div', {}, h('dt', {}, t), h('dd', {}, v, s ? h('small', {}, s) : null));
-  $('#kpis').replaceChildren(item('Entregas do dia', done + '/' + total, 'entregues'), item('Veículos em rota', String(onRoad), 'de ' + S.vehicles.filter(v => v.active).length),
-    item('Km nas ruas', fmtKm(km)), item('Economia', eco, ecoS));
+  /* No celular aparece o rótulo curto (data-s) e some o texto pequeno "long". */
+  const item = (t, short, v, s, long) => h('div', {}, h('dt', { 'data-s': short }, t), h('dd', {}, v, s ? h('small', { class: long ? 'long' : null }, s) : null));
+  $('#kpis').replaceChildren(item('Entregas do dia', 'Entregas', done + '/' + total, 'entregues', true), item('Veículos em rota', 'Em rota', String(onRoad), 'de ' + S.vehicles.filter(v => v.active).length),
+    item('Km nas ruas', 'Km ruas', fmtKm(km)), item('Economia', 'Economia', eco, ecoS, true));
 }
 function renderSummary() {
   const s = $('#summary'), m = S.summary;
@@ -869,6 +877,14 @@ clientInput.addEventListener('keydown', e => {
 clientInput.addEventListener('blur', () => setTimeout(closeSugg, 150));
 
 /* ---------------- dia em operação ---------------- */
+/* Dia escrito por extenso no celular ("ter, 22 de dez"); o "Hoje" some quando já é hoje. */
+const WD = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'], MO = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+function renderDayTxt() {
+  if (!opDay) return;
+  const d = new Date(opDay + 'T12:00:00Z');
+  $('#opday-txt b').textContent = WD[d.getUTCDay()] + ', ' + d.getUTCDate() + ' de ' + MO[d.getUTCMonth()] + (opDay.slice(0, 4) !== (S.today || opDay).slice(0, 4) ? ' de ' + opDay.slice(0, 4) : '');
+  $('.daynav').classList.toggle('is-today', opDay === S.today);
+}
 function setOpDay(day) {
   if (!day || day === opDay) return;
   opDay = day; $('#opday').value = day;
@@ -1202,7 +1218,7 @@ function showClientLayer(on) {
 /* ---------------- usuários ---------------- */
 let usersData = null, editingUser = null;
 const ROLE_TXT = { admin: 'Administrador', motorista: 'Motorista', consulta: 'Só consulta' };
-api('GET', '/api/me').then(me => { $('#who').textContent = me.login; $('#who').title = 'Acesso até ' + new Date(me.exp).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); }).catch(() => {});
+api('GET', '/api/me').then(me => { $('#who').textContent = me.login; $('#m-who').textContent = me.login; $('#m-av').textContent = (me.login || '?').slice(0, 1).toUpperCase(); $('#m-role').textContent = { admin: 'Administrador', consulta: 'Só consulta', motorista: 'Motorista' }[me.role] || ''; $('#who').title = 'Acesso até ' + new Date(me.exp).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); }).catch(() => {});
 $('#btn-logout').addEventListener('click', async () => { try { await api('POST', '/api/logout'); } catch (e) { /* sai mesmo assim */ } location.replace('/login'); });
 async function loadUsers() { try { usersData = await api('GET', '/api/users'); renderUsers(); } catch (e) { toast(e.message); } }
 const patchUser = (u, body, msg) => api('PATCH', '/api/users/' + u.id, body).then(() => { toast(msg); loadUsers(); }).catch(e => toast(e.message));
@@ -1254,6 +1270,7 @@ const TABS = [['t-del', 'p-del'], ['t-plan', 'p-plan'], ['t-week', 'p-week'], ['
 let selectedTab = 'p-del';
 function selectTab(p) {
   const prev = selectedTab;
+  { const t = TABS.find(x => x[1] === p); if (t && $('#' + t[0]).parentElement.scrollWidth > $('#' + t[0]).parentElement.clientWidth) $('#' + t[0]).scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); }
   selectedTab = p;
   TABS.forEach(([t2, p2]) => { $('#' + t2).setAttribute('aria-selected', String(p2 === p)); $('#' + p2).hidden = p2 !== p; });
   if (p === 'p-cmap' && prev !== 'p-cmap') { showClientLayer(true); loadClientMap(); }
@@ -1266,7 +1283,24 @@ function selectTab(p) {
   if (p === 'p-res') { if (!resRange) setRange('week'); else loadReport(); }
 }
 TABS.forEach(([t, p]) => $('#' + t).addEventListener('click', () => selectTab(p)));
+/* Cartões dos veículos embaixo do mapa (celular): toque para o mapa ir até ele. */
+let chipSel = '';
+function renderVChips() {
+  const box = $('#vchips');
+  if (getComputedStyle(box).display === 'none') return;
+  const list = S.vehicles.filter(v => v.active);
+  box.replaceChildren(...list.map(v => {
+    const sig = signalOf(v), mine = dayDels().filter(d => d.vehicleId === v.id), done = mine.filter(d => d.status === 'entregue').length;
+    const t = v.posSource === 'rastreador' ? v.tracker : null;
+    const st = v.lat == null ? 'Sem posição' : sig.stale ? 'Sem sinal' : sig.st === 'andando' && t ? t.speed + ' km/h' : sig.st === 'desligado' ? 'Desligado' : sig.st === 'parado' ? 'Parado' : 'Celular';
+    return h('button', { type: 'button', class: 'vc' + (chipSel === v.id ? ' on' : ''), 'aria-pressed': String(chipSel === v.id), disabled: v.lat == null ? true : null,
+      onclick: () => { chipSel = v.id; renderVChips(); map.setView([v.lat, v.lng], Math.max(map.getZoom(), 15)); const m = vehMarkers.get(v.id); if (m && m.getTooltip()) m.openTooltip(); } },
+      h('i', { style: 'background:' + (sig.stale ? NO_SIGNAL : colorOf(v.id)) }),
+      h('span', {}, h('b', {}, v.name), h('small', {}, st + (mine.length ? ' · ' + done + '/' + mine.length : ''))));
+  }));
+}
 function render() {
+  renderDayTxt(); renderVChips();
   renderKpis(); renderSummary(); renderMap(); renderList(); renderFleet(); renderSettings(); renderRegistry(); watchClients(); renderReloc(); renderGeoProgress(); checkFailed(); renderVehSelect(); renderLate();
   renderWeek();
   if (selectedTab === 'p-res') { clearTimeout(resTimer); resTimer = setTimeout(loadReport, 800); }
@@ -1294,3 +1328,30 @@ es.addEventListener('routes', e => { let d = {}; try { d = JSON.parse(e.data); }
 es.onopen = () => setConn('live', 'Ao vivo');
 es.onerror = () => { setConn('err', 'Reconectando…'); api('GET', '/api/me').catch(() => {}); /* acesso terminou: vai para o login */ };
 setInterval(() => { if (gotState) { updateVehicleMarkers(); renderFleet(); } }, 30000);
+
+/* ---------------- celular: menu de baixo e botões do mapa ---------------- */
+function openMenu(on) {
+  $('#msheet').hidden = !on; $('#msheet-bg').hidden = !on; $('#btn-menu').setAttribute('aria-expanded', String(on));
+  if (on) $('#msheet a, #msheet button').focus(); else $('#btn-menu').focus();
+}
+$('#btn-menu').addEventListener('click', () => openMenu(true));
+$('#msheet-bg').addEventListener('click', () => openMenu(false));
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#msheet').hidden) openMenu(false); });
+$('#m-logout').addEventListener('click', () => $('#btn-logout').click());
+{
+  const ctl = L.control({ position: 'bottomright' });
+  ctl.onAdd = () => {
+    const full = h('button', { type: 'button', class: 'dark', onclick: () => {
+      const on = !$('#map').classList.contains('full');
+      $('#map').classList.toggle('full', on); full.textContent = on ? 'Fechar' : 'Tela cheia'; document.body.style.overflow = on ? 'hidden' : '';
+      setTimeout(() => map.invalidateSize(), 50);
+    } }, 'Tela cheia');
+    const box = h('div', { class: 'mapbtns leaflet-bar-none' }, full, h('button', { type: 'button', onclick: () => fitAll(true) }, 'Ver todos'));
+    L.DomEvent.disableClickPropagation(box);
+    return box;
+  };
+  ctl.addTo(map);
+}
+addEventListener('resize', () => renderVChips());
+/* No celular o formulário de nova entrega começa fechado: o "Nova entrega" abre quando precisar. */
+if (matchMedia('(max-width:700px)').matches) $('#addbox').open = false;

@@ -254,3 +254,74 @@ body.readonly .edit{display:none!important}
 .mark .mk-dot{fill:var(--mk-acc);stroke:none}
 .mark .mk-next{stroke:var(--mk-acc);stroke-width:5;stroke-dasharray:1 9}
 .mark .mk-ring{stroke:var(--mk-acc);stroke-width:5}
+
+/* ---------------- celular ---------------- */
+.mbtn,.dtxt,.vchips,.msheet,.msheet-bg,.mapbtns{display:none}
+@media (max-width:700px){
+  body{padding:0 12px 24px;padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:max(12px,env(safe-area-inset-right,0px))}
+  .shell{gap:10px}
+  /* topo de uma linha: logo, ao vivo e menu; os links vão para o menu de baixo */
+  .top{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;align-items:stretch;gap:10px;padding-top:max(10px,env(safe-area-inset-top,0px))}
+  .leaflet-control .vleg,.vleg{display:none}
+  .brand{flex-wrap:nowrap;gap:10px}
+  .brand .logo .wm{font-size:16px}
+  .brand .me{display:none}
+  .mbtn{display:grid;place-items:center;margin-left:auto;width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer;flex:none}
+  .mbtn svg{width:20px;height:20px}
+  /* indicadores numa faixa só */
+  .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+  .kpis>div{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:7px 8px;min-width:0}
+  .kpis dt{font-size:0;line-height:1}
+  .kpis dt::after{content:attr(data-s);font:500 10px var(--f-mono);letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+  .kpis dd{font-size:19px;margin-top:4px;white-space:nowrap}
+  .kpis dd small{font-size:11px;margin-left:2px}
+  .kpis dd small.long{display:none}
+  /* dia numa linha: ◀ dia ▶; tocar no dia abre o calendário */
+  .mapcol>.toolbar{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+  .daynav{flex-wrap:nowrap;border-right:0;padding:0;margin:0}
+  .daylbl{display:none}
+  .daynav>.btn{min-width:44px;min-height:44px;border-radius:12px;flex:none}
+  .daynav.is-today #day-today{display:none}
+  .dpick{position:relative;flex:1;min-width:0;min-height:44px;border:1px solid var(--line);border-radius:12px;background:var(--surface);display:grid;place-items:center}
+  .dtxt{display:flex;flex-direction:column;align-items:center;line-height:1.15;pointer-events:none}
+  .dtxt small{font:500 10px var(--f-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+  .dtxt b{font:600 15px var(--f-display)}
+  .dpick input[type=date]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;min-height:0}
+  #btn-opt{min-height:48px;border-radius:12px;font-size:16px;font-weight:600}
+  #map{height:56vh;min-height:320px;border-radius:14px}
+  /* veículos embaixo do mapa */
+  .vchips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -12px;padding:0 12px 2px}
+  .vchips::-webkit-scrollbar{display:none}
+  .vc{flex:none;display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:12px;padding:6px 12px;min-height:48px;font:inherit;text-align:left;cursor:pointer}
+  .vc i{width:10px;height:10px;border-radius:50%;flex:none}
+  .vc b{display:block;font:600 14px var(--f-display)}
+  .vc small{font-size:12px;color:var(--muted)}
+  .vc.on{border-color:var(--accent-text);box-shadow:0 0 0 1px var(--accent-text)}
+  /* abas numa linha que desliza, presa no topo */
+  .side{border-radius:14px}
+  .tabs{position:sticky;top:0;z-index:5;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;gap:6px;padding:10px;background:var(--surface);border-radius:14px 14px 0 0}
+  .tabs::-webkit-scrollbar{display:none}
+  .tabs button{flex:none;min-height:38px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--surface2)}
+  .tabs button[aria-selected=true]{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}
+  .panel{padding:12px}
+  /* menu que sobe de baixo */
+  .msheet-bg{display:block;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:2000}
+  .msheet{display:block;position:fixed;left:0;right:0;bottom:0;z-index:2001;background:var(--surface);border-radius:20px 20px 0 0;padding:10px 16px max(20px,env(safe-area-inset-bottom,0px));box-shadow:0 -8px 30px rgba(0,0,0,.25);animation:sheetup .2s ease-out}
+  .msheet[hidden],.msheet-bg[hidden]{display:none}
+  .grab{width:40px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 12px}
+  .mwho{display:flex;align-items:center;gap:12px;padding:2px 4px 12px;border-bottom:1px solid var(--line)}
+  .mwho .av{width:40px;height:40px;border-radius:50%;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;font:700 16px var(--f-display)}
+  .mwho b{display:block}.mwho small{color:var(--muted);font-size:12px}
+  .msheet a,.msheet .out{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:52px;padding:0 6px;color:var(--ink);text-decoration:none;font:500 16px var(--f-body);border:0;border-bottom:1px solid var(--line);background:none;cursor:pointer}
+  .msheet a span{color:var(--muted);font-size:20px}
+  .msheet .out{color:var(--alta);border-bottom:0}
+  @keyframes sheetup{from{transform:translateY(100%)}}
+}
+/* botões do mapa: ver todos e tela cheia (no celular) */
+@media (max-width:980px){
+  .mapbtns{display:flex;gap:6px}
+  .mapbtns button{min-height:40px;padding:0 12px;border:0;border-radius:10px;font:600 13px var(--f-body);background:#fff;color:#12202b;box-shadow:0 1px 6px rgba(0,0,0,.3);cursor:pointer}
+  .mapbtns button.dark{background:rgba(8,24,42,.85);color:#fff}
+  #map.full{position:fixed;inset:0;height:auto;min-height:0;border-radius:0;border:0;z-index:1500}
+}
+@media (prefers-reduced-motion:reduce){.msheet{animation:none}}
