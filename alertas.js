@@ -50,23 +50,27 @@ function createAlerts() {
   const get = id => { if (!state.has(id)) state.set(id, {}); return state.get(id); };
 
   /* Chamado a cada posição nova do rastreador. ctx: { depots, deliveries (do veículo, no dia) } */
-  function onPosition(cfg, v, rec, ctx, now) {
+  /* quiet = horário de silêncio agora: o alerta só fica registrado e NÃO conta para o intervalo de 15 min,
+     para sair assim que o silêncio acabar (ou for desligado). */
+  function onPosition(cfg, v, rec, ctx, now, quiet) {
     const out = [];
     if (!rec || now - rec.at > FRESH_MIN * MIN) return out;
     const s = get(v.id), p = { lat: rec.lat, lng: rec.lng };
     const hm = new Date(rec.at - 3 * 3600000).toISOString().slice(11, 16);
-    if (cfg.speed.on && rec.speed > cfg.speed.limit && (!s.speedAt || rec.at - s.speedAt >= SPEED_EVERY_MIN * MIN)) {
-      s.speedAt = rec.at;
+    const due = t => !t || rec.at - t >= SPEED_EVERY_MIN * MIN;
+    if (cfg.speed.on && rec.speed > cfg.speed.limit && (quiet ? due(s.speedLogAt) && due(s.speedAt) : due(s.speedAt))) {
+      s.speedLogAt = rec.at;
+      if (!quiet) s.speedAt = rec.at;
       out.push({ kind: 'velocidade', vehicleId: v.id, at: rec.at, detail: rec.speed + ' km/h',
         text: '*Velocidade acima do limite*\n' + vname(v) + '\n' + rec.speed + ' km/h às ' + hm + ', limite ' + cfg.speed.limit + ' km/h' + (rec.address ? '\n' + rec.address : '') + '\nVer no mapa: ' + mapLink(p) });
     }
     /* Parada: mesma área, velocidade zero. Recomeça quando anda ou sai do raio. */
     if (rec.speed > 3 || !s.stop || km(s.stop, p) > STOP_RADIUS_KM) s.stop = rec.speed > 3 ? null : { ...p, t: rec.at, sent: false };
     if (s.stop) s.stop.ign = rec.ignition;
-    if (cfg.stop.on && s.stop && !s.stop.sent && rec.at - s.stop.t >= cfg.stop.min * MIN) {
+    if (cfg.stop.on && s.stop && !s.stop.sent && !(quiet && s.stop.logged) && rec.at - s.stop.t >= cfg.stop.min * MIN) {
       const nearDepot = (ctx.depots || []).some(d => km(d, s.stop) <= DEPOT_KM);
       const nearClient = (ctx.deliveries || []).some(d => Number.isFinite(d.lat) && km(d, s.stop) <= CLIENT_KM);
-      s.stop.sent = true;
+      if (quiet) s.stop.logged = true; else s.stop.sent = true;
       if (!nearDepot && !nearClient) {
         const since = new Date(s.stop.t - 3 * 3600000).toISOString().slice(11, 16), mins = Math.round((rec.at - s.stop.t) / MIN);
         out.push({ kind: 'parada', vehicleId: v.id, at: rec.at, detail: 'Parado há ' + mins + ' min',

@@ -687,7 +687,7 @@ const fetch = async (url, opt = {}) => {
       assert.deepStrictEqual(await start(), [-22.80, -50.22]); ok('rastreador: depois de sair do depósito, a rota parte de onde o veículo está');
       const hs = (await ac('GET', '/api/history?vehicle=' + av.id)).body;
       assert.ok(hs.points.length >= 3, 'pontos gravados'); assert.ok(hs.points.every((p, i) => i === 0 || p[0] >= hs.points[i - 1][0]));
-      assert.ok(hs.points.some(p => p[1] === -22.80 && p[3] === 46)); assert.strictEqual(hs.since, hs.day);
+      assert.ok(hs.points.some(p => Math.abs(p[1] + 22.80) < 0.001 && p[3] === 46)); assert.strictEqual(hs.since, hs.day);
       assert.ok(hs.planSaved, 'plano guardado na saída'); assert.strictEqual(hs.plan.stops[0].id, d1.id); assert.ok(hs.plan.start > 0);
       assert.strictEqual((await ac('GET', '/api/history?vehicle=nao-existe')).status, 404);
       assert.ok(fs.readdirSync(path.join(adir, 'historico')).some(f => f.startsWith('pos-TKH3I61-')));
@@ -761,6 +761,12 @@ const fetch = async (url, opt = {}) => {
     const sim = AL.simulate(cfg, [{ vehicle: v, rec: { lat: -23.3, lng: -47.5, speed: 87, ignition: true, address: 'Rod. Castello Branco' }, deliveries: 0 }, { vehicle: w, rec: { lat: -22.79, lng: -50.22, speed: 0, ignition: false }, deliveries: 7 }], t0);
     assert.deepStrictEqual(sim.map(x => x.kind), ['velocidade', 'parada', 'nao_saiu']); assert.ok(sim.every(x => x.text.startsWith('*[SIMULAÇÃO - TESTE]*')));
     assert.ok(/92 km\/h/.test(sim[0].text) && /Caminhão do Lucas/.test(sim[0].text) && /Van/.test(sim[1].text)); assert.strictEqual(AL.simulate(cfg, [], t0).length, 0);
+    // no silêncio: registra uma vez, mas não segura o envio para quando o silêncio acabar
+    const Q = AL.createAlerts(), q0 = t0;
+    assert.strictEqual(Q.onPosition(cfg, v, pos(0, -23.36, -47.47, 98), ctx, q0, true).length, 1, 'registra no silêncio');
+    assert.strictEqual(Q.onPosition(cfg, v, pos(2, -23.36, -47.48, 97), ctx, q0 + 2 * 60000, true).length, 0, 'não repete o registro');
+    assert.strictEqual(Q.onPosition(cfg, v, pos(3, -23.36, -47.49, 96), ctx, q0 + 3 * 60000, false).length, 1, 'silêncio acabou: envia na hora');
+    assert.strictEqual(Q.onPosition(cfg, v, pos(5, -23.36, -47.50, 96), ctx, q0 + 5 * 60000, false).length, 0, 'depois volta aos 15 min');
     ok('alertas: velocidade, parada fora do plano, veículo que não saiu e horário de silêncio');
     }
 

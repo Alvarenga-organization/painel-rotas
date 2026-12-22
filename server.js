@@ -1147,9 +1147,9 @@ function deliveryFix(v) {
 let lastTrackers = null;
 /* ---------------- alertas ---------------- */
 const wppCfg = () => (db.whatsapp = Alerts.cleanConfig(null, db.whatsapp));
-function dispatch(list) {
+function dispatch(list, quiet) {
   if (!list.length) return;
-  const cfg = wppCfg(), now = Date.now(), quiet = Alerts.inQuiet(cfg, now);
+  const cfg = wppCfg();
   for (const a of list) {
     let sent = 0;
     if (!quiet) for (const r of cfg.recipients) if (wpp.send(r.phone, a.text)) sent++;
@@ -1161,9 +1161,9 @@ function dispatch(list) {
 }
 function alertPosition(v, rec) {
   try {
-    const cfg = wppCfg(), t = today();
+    const cfg = wppCfg(), t = today(), now = Date.now(), quiet = Alerts.inQuiet(cfg, now);
     const dels = db.deliveries.filter(d => d.vehicleId === v.id && d.date === t);
-    dispatch(alerts.onPosition(cfg, v, rec, { depots: db.depots, deliveries: dels }, Date.now()));
+    dispatch(alerts.onPosition(cfg, v, rec, { depots: db.depots, deliveries: dels }, now, quiet), quiet);
   } catch (e) { console.error('Alertas: ' + e.message); }
 }
 setInterval(() => {
@@ -1172,7 +1172,8 @@ setInterval(() => {
     const t = today();
     const list = db.vehicles.filter(v => v.active !== false && A3.plateKey(v.plate) && v.tracker && Date.now() - v.tracker.at < 3 * 3600000)
       .map(v => ({ vehicle: v, departed: v.outDay === t, deliveries: db.deliveries.filter(d => d.vehicleId === v.id && d.date === t && d.order > 0).length }));
-    dispatch(alerts.onMinute(wppCfg(), list, Date.now()));
+    const cfg = wppCfg(), now = Date.now();
+    if (!Alerts.inQuiet(cfg, now)) dispatch(alerts.onMinute(cfg, list, now), false);   // "não saiu" espera o silêncio acabar
   } catch (e) { console.error('Alertas: ' + e.message); }
 }, 60000).unref();
 async function whatsappApi(req, res, p, m) {
