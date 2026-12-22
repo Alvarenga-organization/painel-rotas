@@ -92,4 +92,24 @@ function createAlerts() {
   return { onPosition, onMinute };
 }
 
-module.exports = { createAlerts, cleanConfig, defaults, inQuiet, local };
+/* Simulação: um alerta de cada tipo com os veículos de verdade e a posição atual deles, marcado como simulação. */
+function simulate(cfg, list, now) {
+  const tag = '*[SIMULAÇÃO - TESTE]*\n';
+  const hm = t => new Date(t - 3 * 3600000).toISOString().slice(11, 16);
+  const withPos = list.filter(x => x.rec && Number.isFinite(x.rec.lat));
+  if (!withPos.length) return [];
+  const pick = i => withPos[i % withPos.length];
+  const fast = [...withPos].sort((a, b) => (b.rec.speed || 0) - (a.rec.speed || 0))[0];
+  const others = withPos.filter(x => x !== fast), stopV = others[0] || fast, departV = others[1] || pick(2);
+  const speed = Math.max(fast.rec.speed || 0, cfg.speed.limit + 12);
+  const out = [];
+  out.push({ kind: 'velocidade', vehicleId: fast.vehicle.id, at: now, detail: speed + ' km/h (simulação)',
+    text: tag + '*Velocidade acima do limite*\n' + vname(fast.vehicle) + '\n' + speed + ' km/h às ' + hm(now) + ', limite ' + cfg.speed.limit + ' km/h' + (fast.rec.address ? '\n' + fast.rec.address : '') + '\nVer no mapa: ' + mapLink(fast.rec) });
+  out.push({ kind: 'parada', vehicleId: stopV.vehicle.id, at: now, detail: 'Parado há ' + cfg.stop.min + ' min (simulação)',
+    text: tag + '*Parada fora do plano*\n' + vname(stopV.vehicle) + '\nParado há ' + cfg.stop.min + ' min, desde ' + hm(now - cfg.stop.min * MIN) + '\nLonge do depósito e dos clientes do dia\nMotor ' + (stopV.rec.ignition ? 'ligado' : 'desligado') + (stopV.rec.address ? '\n' + stopV.rec.address : '') + '\nVer no mapa: ' + mapLink(stopV.rec) });
+  out.push({ kind: 'nao_saiu', vehicleId: departV.vehicle.id, at: now, detail: (departV.deliveries || 0) + ' entregas (simulação)',
+    text: tag + '*Veículo não saiu*\n' + vname(departV.vehicle) + '\nAinda no depósito às ' + cfg.depart.time + '\n' + (departV.deliveries || 0) + ((departV.deliveries || 0) === 1 ? ' entrega programada' : ' entregas programadas') + ' para hoje' });
+  return out;
+}
+
+module.exports = { createAlerts, cleanConfig, defaults, inQuiet, local, simulate };

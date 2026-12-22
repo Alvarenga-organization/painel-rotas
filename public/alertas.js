@@ -24,7 +24,7 @@ const when = t => new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '
 const phoneTxt = d => { const m = /^55(\d{2})(\d{4,5})(\d{4})$/.exec(d || ''); return m ? '(' + m[1] + ') ' + m[2] + '-' + m[3] : '+' + d; };
 const say = (sel, text, ok) => { const e = $(sel); e.textContent = text; e.className = 'msg ' + (ok ? 'ok' : 'err'); if (ok) setTimeout(() => { if (e.textContent === text) e.textContent = ''; }, 4000); };
 const KIND = { velocidade: 'Velocidade acima do limite', parada: 'Parada fora do plano', nao_saiu: 'Veículo não saiu' };
-const STATUS = { enviado: 'Enviado', silencio: 'Horário de silêncio', sem_destino: 'Ninguém na lista' };
+const STATUS = { enviado: 'Enviado', silencio: 'Horário de silêncio', sem_destino: 'Ninguém na lista', simulacao: 'Simulação enviada' };
 
 let S = null, statusKey = '';
 
@@ -50,6 +50,7 @@ function renderConn() {
       h('div', {}, h('dt', {}, 'Na fila'), h('dd', {}, String(S.pending || 0)))));
     kids.push(h('div', { style: 'display:flex;flex-wrap:wrap;gap:8px' },
       h('button', { class: 'btn primary', type: 'button', onclick: async () => { try { const r = await api('POST', '/api/whatsapp/test'); say('#conn-msg', 'Teste na fila para ' + r.count + (r.count === 1 ? ' pessoa.' : ' pessoas.'), true); } catch (e) { say('#conn-msg', e.message); } } }, 'Enviar mensagem de teste'),
+      h('button', { class: 'btn', type: 'button', onclick: async () => { try { const r = await api('POST', '/api/whatsapp/simulate'); say('#conn-msg', r.alerts + ' alertas de simulação na fila para ' + r.recipients + (r.recipients === 1 ? ' pessoa' : ' pessoas') + '. Chegam em até 1 minuto.', true); setTimeout(load, 2000); } catch (e) { say('#conn-msg', e.message); } } }, 'Simular alertas'),
       h('button', { class: 'btn', type: 'button', onclick: async () => { if (!confirmOff()) return; await api('POST', '/api/whatsapp/logout').catch(e => say('#conn-msg', e.message)); load(); } }, 'Desconectar')));
   } else if (S.status === 'aguardando_qr' && S.qr) {
     kids.push(h('div', { class: 'qrwrap' }, h('img', { src: S.qr, alt: 'Código para conectar o WhatsApp do número de alertas' }),
