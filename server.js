@@ -1196,6 +1196,25 @@ async function whatsappApi(req, res, p, m) {
     persist();
     return json(res, 200, db.whatsapp);
   }
+  if (p === '/api/whatsapp/simulate' && m === 'POST') {
+    const cfg = wppCfg();
+    if (wpp.status().status !== 'conectado') throw new HttpError(400, 'Conecte o número antes de simular.');
+    if (!cfg.recipients.length) throw new HttpError(400, 'Adicione pelo menos uma pessoa na lista.');
+    const t = today();
+    const list = db.vehicles.filter(v => v.active !== false && v.tracker)
+      .map(v => ({ vehicle: v, rec: v.tracker, deliveries: db.deliveries.filter(d => d.vehicleId === v.id && d.date === t && d.order > 0).length }));
+    const sim = Alerts.simulate(cfg, list, Date.now());
+    if (!sim.length) throw new HttpError(400, 'Nenhum veículo com posição do rastreador agora.');
+    /* Simulação é pedida na hora: vai mesmo no horário de silêncio. */
+    for (const a of sim) {
+      for (const r of cfg.recipients) wpp.send(r.phone, a.text);
+      const v = db.vehicles.find(x => x.id === a.vehicleId);
+      (db.alertLog = db.alertLog || []).unshift({ at: a.at, kind: a.kind, vehicle: v ? v.name : '', detail: a.detail, status: 'simulacao' });
+    }
+    db.alertLog.length = Math.min(db.alertLog.length, 100);
+    persist();
+    return json(res, 200, { ok: true, alerts: sim.length, recipients: cfg.recipients.length });
+  }
   if (p === '/api/whatsapp/test' && m === 'POST') {
     const cfg = wppCfg();
     if (wpp.status().status !== 'conectado') throw new HttpError(400, 'Conecte o número antes de testar.');

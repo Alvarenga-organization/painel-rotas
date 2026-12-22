@@ -717,6 +717,7 @@ const fetch = async (url, opt = {}) => {
         const w1 = (await ac('PUT', '/api/whatsapp/config', { recipients: [{ name: 'Eric', phone: '(18) 99712-3456' }], speed: { limit: 90, on: false } })).body;
         assert.strictEqual(w1.recipients[0].phone, '5518997123456'); assert.strictEqual(w1.speed.limit, 90); assert.strictEqual(w1.speed.on, false); assert.strictEqual(w1.stop.min, 15);
         assert.strictEqual((await ac('POST', '/api/whatsapp/test')).status, 400, 'sem número conectado');
+        assert.strictEqual((await ac('POST', '/api/whatsapp/simulate')).status, 400, 'simular sem número conectado');
         const st = (await ac('GET', '/api/state')).body; assert.ok(!JSON.stringify(st).includes('5518997123456'), 'números não vão para o estado');
         ok('alertas no WhatsApp: configuração e lista de quem recebe');
       } ok('histórico: trajeto encaixado nas ruas (OSRM match)');
@@ -757,6 +758,9 @@ const fetch = async (url, opt = {}) => {
     assert.strictEqual(A.onMinute(cfg, list, mon + 120000).length, 0);
     assert.strictEqual(A.onMinute(cfg, list, Date.parse('2026-12-20T09:00:00-03:00')).length, 0, 'domingo');
     assert.ok(AL.inQuiet(cfg, Date.parse('2026-12-21T23:00:00-03:00')) && !AL.inQuiet(cfg, Date.parse('2026-12-21T10:00:00-03:00')));
+    const sim = AL.simulate(cfg, [{ vehicle: v, rec: { lat: -23.3, lng: -47.5, speed: 87, ignition: true, address: 'Rod. Castello Branco' }, deliveries: 0 }, { vehicle: w, rec: { lat: -22.79, lng: -50.22, speed: 0, ignition: false }, deliveries: 7 }], t0);
+    assert.deepStrictEqual(sim.map(x => x.kind), ['velocidade', 'parada', 'nao_saiu']); assert.ok(sim.every(x => x.text.startsWith('*[SIMULAÇÃO - TESTE]*')));
+    assert.ok(/92 km\/h/.test(sim[0].text) && /Caminhão do Lucas/.test(sim[0].text) && /Van/.test(sim[1].text)); assert.strictEqual(AL.simulate(cfg, [], t0).length, 0);
     ok('alertas: velocidade, parada fora do plano, veículo que não saiu e horário de silêncio');
     }
 
