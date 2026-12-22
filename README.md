@@ -254,3 +254,12 @@ A página **Histórico dos veículos** (botão no topo do painel) mostra o traje
 - O projetado é a rota do painel no momento em que o veículo sai do depósito (tabela `painel_planos`).
 - `HISTORICO_DIAS` (padrão 90) define por quantos dias os pontos ficam guardados.
 - O limite de velocidade do alerta é escolhido na própria página (padrão 80 km/h).
+
+## Alertas no WhatsApp
+
+Página **Alertas no WhatsApp** (só administrador): conecta um número lendo um QR code, como no WhatsApp Web, e envia alertas para uma lista de até 10 pessoas.
+
+- Alertas: velocidade acima do limite (no máximo um por veículo a cada 15 min), parada fora do plano (longe do depósito e dos clientes do dia), veículo que não saiu do depósito até o horário escolhido (segunda a sábado) e horário de silêncio.
+- Usa a biblioteca **Baileys**, que **não é oficial**: o WhatsApp pode bloquear o número. Use um chip só para os alertas.
+- A sessão fica no Postgres (tabela `painel_whatsapp`), então o QR code só precisa ser lido de novo se o número for desconectado.
+- Envio em fila: uma mensagem a cada 4 a 6 s e no máximo 40 por hora.

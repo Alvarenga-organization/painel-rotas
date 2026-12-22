@@ -710,7 +710,16 @@ const fetch = async (url, opt = {}) => {
         fs.writeFileSync(path.join(adir, 'historico', 'pos-TKH3I61-2026-01-06.jsonl'), lines.join('\n') + '\n');
         const c0 = fake.matchCalls, hl = (await ac('GET', '/api/history?vehicle=' + av.id + '&date=2026-01-06')).body;
         assert.ok(fake.matchCalls - c0 >= 3, 'em partes'); assert.ok(hl.points.slice(1, 26).every(p => p[1] === -22.6999), 'todos os pontos andando encaixados');
-      } ok('histórico: grava as posições e guarda o plano quando o veículo sai do depósito'); ok('histórico: trajeto encaixado nas ruas (OSRM match)');
+      } ok('histórico: grava as posições e guarda o plano quando o veículo sai do depósito');
+      {
+        const w0 = (await ac('GET', '/api/whatsapp')).body; assert.strictEqual(w0.status, 'desligado'); assert.strictEqual(w0.config.speed.limit, 80);
+        assert.strictEqual((await ac('PUT', '/api/whatsapp/config', { recipients: [{ name: 'Eric', phone: '12' }] })).status, 400);
+        const w1 = (await ac('PUT', '/api/whatsapp/config', { recipients: [{ name: 'Eric', phone: '(18) 99712-3456' }], speed: { limit: 90, on: false } })).body;
+        assert.strictEqual(w1.recipients[0].phone, '5518997123456'); assert.strictEqual(w1.speed.limit, 90); assert.strictEqual(w1.speed.on, false); assert.strictEqual(w1.stop.min, 15);
+        assert.strictEqual((await ac('POST', '/api/whatsapp/test')).status, 400, 'sem número conectado');
+        const st = (await ac('GET', '/api/state')).body; assert.ok(!JSON.stringify(st).includes('5518997123456'), 'números não vão para o estado');
+        ok('alertas no WhatsApp: configuração e lista de quem recebe');
+      } ok('histórico: trajeto encaixado nas ruas (OSRM match)');
       // rastreador sem sinal há 40 min com ignição ligada: vale o celular
       fake.a3 = [rec(-22.80, -50.22, { kmh: 30, min: 40 })]; await wait(400);
       assert.strictEqual((await veh()).posSource, 'celular'); ok('rastreador sem sinal: usa o celular');
@@ -720,6 +729,36 @@ const fetch = async (url, opt = {}) => {
       assert.strictEqual((await ac('POST', '/api/driver/' + av.token + '/deliver', { id: d1.id })).status, 200);
       fake.a3status = 0;
     } finally { asrv.kill(); }
+
+    {
+    // alertas: regras e texto, sem enviar nada
+    const AL = require('../alertas.js'), { normPhone } = require('../whatsapp.js');
+    assert.strictEqual(normPhone('(18) 99712-3456'), '5518997123456'); assert.strictEqual(normPhone('+55 18 3322-1100'), '551833221100'); assert.strictEqual(normPhone('123'), '');
+    const cfg = AL.cleanConfig({ speed: { limit: 80 }, stop: { min: 15 }, depart: { time: '08:30' } });
+    assert.strictEqual(AL.cleanConfig({ speed: { limit: 999 }, depart: { time: '25:00' } }).speed.limit, 150); assert.strictEqual(AL.cleanConfig({ depart: { time: '25:00' } }).depart.time, '08:30');
+    const A = AL.createAlerts(), v = { id: 'v1', name: 'Caminhão do Lucas', plate: 'FPY1A32' }, t0 = Date.parse('2026-12-21T21:07:00-03:00');
+    const pos = (min, lat, lng, speed, ign = true) => ({ at: t0 + min * 60000, lat, lng, speed, ignition: ign, address: '' });
+    const ctx = { depots: [{ lat: -23.4161, lng: -47.0621 }], deliveries: [{ lat: -23.50, lng: -46.78 }] };
+    let out = A.onPosition(cfg, v, pos(0, -23.36, -47.47, 98), ctx, t0);
+    assert.strictEqual(out.length, 1); assert.ok(/98 km\/h às 21:07, limite 80/.test(out[0].text) && /FPY1A32/.test(out[0].text) && /maps\.google\.com\/\?q=-23\.36000,-47\.47000/.test(out[0].text));
+    assert.strictEqual(A.onPosition(cfg, v, pos(5, -23.35, -47.50, 99), ctx, t0 + 5 * 60000).length, 0, 'espera 15 min');
+    assert.strictEqual(A.onPosition(cfg, v, pos(16, -23.34, -47.53, 90), ctx, t0 + 16 * 60000).length, 1);
+    assert.strictEqual(A.onPosition(cfg, v, pos(0, -23.36, -47.47, 98), ctx, t0 + 20 * 60000).length, 0, 'posição velha não alerta');
+    // parada longe de tudo: avisa uma vez depois de 15 min; no cliente ou no depósito não avisa
+    for (let m = 20; m <= 34; m++) assert.strictEqual(A.onPosition(cfg, v, pos(m, -23.30, -47.60, 0), ctx, t0 + m * 60000).length, 0);
+    out = A.onPosition(cfg, v, pos(35, -23.30, -47.60, 0), ctx, t0 + 35 * 60000); assert.strictEqual(out.length, 1); assert.ok(/Parado há 15 min, desde 21:27/.test(out[0].text));
+    assert.strictEqual(A.onPosition(cfg, v, pos(50, -23.30, -47.60, 0), ctx, t0 + 50 * 60000).length, 0, 'uma vez por parada');
+    const w = { id: 'v2', name: 'Van', plate: '' };
+    for (let m = 0; m <= 40; m += 5) assert.strictEqual(A.onPosition(cfg, w, pos(m, -23.50, -46.78, 0), ctx, t0 + m * 60000).length, 0, 'parado no cliente');
+    // não saiu: só depois do horário, uma vez por dia, não no domingo
+    const mon = Date.parse('2026-12-21T08:29:00-03:00'), list = [{ vehicle: v, departed: false, deliveries: 12 }, { vehicle: w, departed: true, deliveries: 3 }];
+    assert.strictEqual(A.onMinute(cfg, list, mon).length, 0);
+    out = A.onMinute(cfg, list, mon + 60000); assert.strictEqual(out.length, 1); assert.ok(/Ainda no depósito às 08:30\n12 entregas programadas/.test(out[0].text));
+    assert.strictEqual(A.onMinute(cfg, list, mon + 120000).length, 0);
+    assert.strictEqual(A.onMinute(cfg, list, Date.parse('2026-12-20T09:00:00-03:00')).length, 0, 'domingo');
+    assert.ok(AL.inQuiet(cfg, Date.parse('2026-12-21T23:00:00-03:00')) && !AL.inQuiet(cfg, Date.parse('2026-12-21T10:00:00-03:00')));
+    ok('alertas: velocidade, parada fora do plano, veículo que não saiu e horário de silêncio');
+    }
 
     {
     // trajeto gravado: paradas, saída e volta, projetado x realizado
