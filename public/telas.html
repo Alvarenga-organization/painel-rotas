@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tela de TV · Rastro</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.png" sizes="64x64" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#08182a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Rastro">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="/style.css">
+<style>
+.ax{display:grid;gap:16px;max-width:980px;margin:0 auto}
+.ax-top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px 24px}
+.ax-top .eyebrow{font:500 12px var(--f-mono);color:var(--muted);letter-spacing:.04em;margin:0 0 4px}
+.box{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px;display:grid;gap:14px;min-width:0}
+.steps{margin:0;padding-left:20px;display:grid;gap:6px;font-size:14px;line-height:1.5}
+.addrow{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+.addrow label{display:grid;gap:4px;font-size:12px;color:var(--muted);flex:1 1 220px}
+.t{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
+.t th,.t td{border-bottom:1px solid var(--line);padding:10px 8px;text-align:left;vertical-align:middle}
+.t thead th{font-weight:500;color:var(--muted);font-size:12px}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+.acts{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+.fresh{border:2px solid var(--accent);border-radius:10px;padding:14px;display:grid;gap:8px;background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.fresh code{font:500 13px var(--f-mono);word-break:break-all;user-select:all}
+.msg{font-size:13px}.msg.ok{color:var(--accent-text)}.msg.err{color:#a3170c}
+.note{margin:0;font-size:12px;line-height:1.5;color:var(--muted);border-top:1px solid var(--line);padding-top:12px}
+.empty{padding:18px 8px;text-align:center;color:var(--muted)}
+.btn.danger{color:#a3170c}
+</style>
+</head>
+<body>
+<div class="ax">
+  <header class="ax-top">
+    <div><a class="logo" href="/" style="margin-bottom:8px"><svg class="mark" viewBox="0 0 210 160" aria-hidden="true"><path class="mk-past" d="M34 150V100"/><path class="mk-now" d="M34 100V82c0-32 22-48 54-48h16"/><circle class="mk-dot" cx="122" cy="34" r="16"/><path class="mk-next" d="M150 34h26"/><circle class="mk-ring" cx="194" cy="34" r="10"/></svg><span class="wm" style="font-size:15px">RASTRO</span></a><p class="eyebrow">SÓ ADMINISTRADOR</p><h1>Tela de TV</h1></div>
+    <a class="btn small" href="/">Voltar ao painel</a>
+  </header>
+  <p class="msg err" id="fatal" hidden></p>
+
+  <section class="box">
+    <h2>Nova tela</h2>
+    <ol class="steps">
+      <li>Dê um nome (ex.: "TV da expedição") e toque em <b>Gerar link</b>.</li>
+      <li>Abra o link no navegador da TV e deixe em tela cheia. Ela se atualiza sozinha a cada 15 segundos.</li>
+      <li>Não precisa de senha na TV. Se o link vazar ou a TV sair de lá, cancele aqui e ele para de funcionar na hora.</li>
+    </ol>
+    <form class="addrow" id="add">
+      <label>Nome da tela<input id="name" maxlength="40" placeholder="TV da expedição" autocomplete="off"></label>
+      <button class="btn primary" type="submit">Gerar link</button>
+    </form>
+    <div class="fresh" id="fresh" hidden>
+      <b>Link criado. Abra na TV:</b>
+      <code id="fresh-url"></code>
+      <div class="acts" style="justify-content:flex-start"><button class="btn small" type="button" id="fresh-copy">Copiar link</button><a class="btn small" id="fresh-open" target="_blank" rel="noopener">Abrir aqui</a></div>
+    </div>
+    <p class="msg" id="msg" role="status"></p>
+  </section>
+
+  <section class="box">
+    <h2>Telas ativas</h2>
+    <div style="overflow-x:auto"><table class="t">
+      <thead><tr><th scope="col">Nome</th><th scope="col">Criada</th><th scope="col">Última vez aberta</th><th scope="col"><span class="sr-only">Ações</span></th></tr></thead>
+      <tbody id="list"><tr><td colspan="4" class="empty">Carregando...</td></tr></tbody>
+    </table></div>
+    <p class="note">A TV mostra só o resumo do dia: entregas, veículos, km, alertas e o mapa. Não mostra telefones, links dos motoristas nem configurações.</p>
+  </section>
+</div>
+<script src="/telas.js"></script>
+<script src="/pwa.js" defer></script>
+</body>
+</html>
