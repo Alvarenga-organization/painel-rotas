@@ -86,7 +86,7 @@ const streetLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 /* Em telas de alta densidade (celulares), pede um nível de zoom a mais e mostra na metade do tamanho: a foto fica bem mais nítida. */
 const satSharp = L.Browser.retina ? { tileSize: 128, zoomOffset: 1, maxNativeZoom: 18 } : {};
 const satLayer = L.tileLayer('/tiles/sat/{z}/{x}/{y}', { maxZoom: 19, attribution: 'Imagens © TomTom', className: 'sat-img', ...satSharp }), namesLayer = L.tileLayer('/tiles/rotulos/{z}/{x}/{y}', { maxZoom: 19, className: 'sat-names' });
-let satShown = false, satFailed = 0, satLoaded = 0;
+let satShown = false, satFailed = 0, satLoaded = 0, satSrc = '';
 function showSatellite(on, keep = true) {
   if (on !== satShown) {
     satShown = on; satFailed = 0; satLoaded = 0;
@@ -112,8 +112,14 @@ baseCtl.onAdd = () => {
 };
 baseCtl.refresh = () => {
   const box = baseCtl.box, on = !!(S && S.satellite);
-  /* A Esri tem foto até o zoom 18 nas cidades menores: no 19, amplia a do 18. */
-  if (on && box.hidden) { satLayer.setUrl('/tiles/sat/{z}/{x}/{y}?f=' + S.satellite, true); /* trocou de fonte: não reaproveita as imagens antigas */ satLayer.options.attribution = { esri: 'Imagens © Esri, Vantor, Earthstar Geographics' }[S.satellite] || (S.satellite === 'tomtom' ? 'Imagens © TomTom' : ''); if (S.satellite === 'esri') satLayer.options.maxNativeZoom = L.Browser.retina ? 17 : 18; }
+  /* A Esri tem foto até o zoom 18 nas cidades menores: no 19, amplia a do 18 (senão o servidor cai na TomTom, mais antiga).
+     Confere a cada atualização, não só na primeira: se a fonte mudar com o painel aberto (chave nova no servidor), troca na hora. */
+  if (on && S.satellite !== satSrc) {
+    satSrc = S.satellite;
+    satLayer.options.attribution = { esri: 'Imagens © Esri, Vantor, Earthstar Geographics' }[satSrc] || (satSrc === 'tomtom' ? 'Imagens © TomTom' : '');
+    satLayer.options.maxNativeZoom = satSrc === 'esri' ? (L.Browser.retina ? 17 : 18) : satSharp.maxNativeZoom;
+    satLayer.setUrl('/tiles/sat/{z}/{x}/{y}?f=' + satSrc, !satShown); /* trocou de fonte: não reaproveita as imagens antigas */
+  }
   if (on && box.hidden) { box.hidden = false; let was = ''; try { was = localStorage.getItem('satelite'); } catch (e) { /* sem armazenamento */ } if (was) return showSatellite(true, false); }
   [...box.children].forEach((b, i) => b.setAttribute('aria-pressed', String(satShown === !!i)));
 };
