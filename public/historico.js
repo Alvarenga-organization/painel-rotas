@@ -235,6 +235,8 @@ function update() {
   $('#k-idle').textContent = dur(st.idle);
   const C = cmp(), em = multi() ? ' em ' + ddmm(S.cmpDay) : '';
   $('#k-trip').textContent = C && C.departAt ? 'Saiu do depósito' + em + ' às ' + hm(C.departAt) + (C.backAt ? ' · voltou às ' + hm(C.backAt) : ' · ainda não voltou') : (pts.length ? 'Não saiu do depósito' + (em || ' neste dia') + '.' : 'Sem posições gravadas neste período.');
+  const sh = C && C.info && C.info.shift;
+  if (sh && sh.kmStart) $('#k-trip').textContent += ' · Motorista iniciou às ' + hm(sh.startAt) + ' com KM ' + sh.kmStart.toLocaleString('pt-BR') + (sh.kmEnd ? ' e encerrou às ' + hm(sh.endAt) + ' com KM ' + sh.kmEnd.toLocaleString('pt-BR') + ' (' + (sh.kmEnd - sh.kmStart).toLocaleString('pt-BR') + ' km pelo painel)' : '') + '.';
   $$('#stops tr[data-t]').forEach(tr => { const a = Number(tr.dataset.t), b = Number(tr.dataset.e); tr.classList.toggle('now', t >= a && t <= b); });
   $('#btn-play').textContent = S.playing ? 'Pausar' : (t >= S.hi && pts.length ? 'Repetir' : 'Reproduzir');
   $('#btn-play').disabled = !pts.length;

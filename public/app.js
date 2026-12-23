@@ -205,7 +205,7 @@ function updateVehicleMarkers() {
     let m = vehMarkers.get(v.id);
     if (!m) { m = L.marker([v.lat, v.lng], { icon, zIndexOffset: 1000 }).addTo(gVeh); vehMarkers.set(v.id, m); }
     else { m.setLatLng([v.lat, v.lng]); m.setIcon(icon); }
-    const tip = h('div', {}, h('b', {}, v.name + (v.driver ? ' · ' + v.driver : '') + (v.plate ? ' · ' + v.plate : '')), h('div', {}, sig.txt), v.posSource === 'rastreador' && v.tracker.address ? h('div', {}, v.tracker.address) : null);
+    const tip = h('div', {}, h('b', {}, v.name + (v.driver ? ' · ' + v.driver : '') + (v.plate ? ' · ' + v.plate : '')), h('div', {}, sig.txt), v.posSource === 'rastreador' && v.tracker.address ? h('div', {}, v.tracker.address) : null, shiftTip(v));
     if (m.getTooltip()) m.setTooltipContent(tip); else m.bindTooltip(tip);
   }
   for (const [id, m] of vehMarkers) if (!present.has(id)) { gVeh.removeLayer(m); vehMarkers.delete(id); }
@@ -1284,6 +1284,9 @@ function selectTab(p) {
   if (p === 'p-res') { if (!resRange) setRange('week'); else loadReport(); }
 }
 TABS.forEach(([t, p]) => $('#' + t).addEventListener('click', () => selectTab(p)));
+/* Jornada do motorista hoje: iniciou / encerrou. */
+const shiftTip = v => { const x = (S.shifts || {})[v.id + '@' + S.today], f = t => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); return h('div', {}, !x ? 'Motorista ainda não iniciou o dia' : 'Iniciou às ' + f(x.startAt) + ' · KM ' + x.kmStart.toLocaleString('pt-BR') + (x.endAt ? ' · encerrou às ' + f(x.endAt) + ' · KM ' + x.kmEnd.toLocaleString('pt-BR') : '')); };
+const shiftTxt = v => { const x = (S.shifts || {})[v.id + '@' + S.today]; return !x ? '' : x.endAt ? ' · encerrou' : ' · iniciou ' + new Date(x.startAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); };
 /* Cartões dos veículos embaixo do mapa (celular): toque para o mapa ir até ele. */
 let chipSel = '';
 function renderVChips() {
@@ -1297,7 +1300,7 @@ function renderVChips() {
     return h('button', { type: 'button', class: 'vc' + (chipSel === v.id ? ' on' : ''), 'aria-pressed': String(chipSel === v.id), disabled: v.lat == null ? true : null,
       onclick: () => { chipSel = v.id; renderVChips(); map.setView([v.lat, v.lng], Math.max(map.getZoom(), 15)); const m = vehMarkers.get(v.id); if (m && m.getTooltip()) m.openTooltip(); } },
       h('i', { style: 'background:' + (sig.stale ? NO_SIGNAL : colorOf(v.id)) }),
-      h('span', {}, h('b', {}, v.name), h('small', {}, st + (mine.length ? ' · ' + done + '/' + mine.length : ''))));
+      h('span', {}, h('b', {}, v.name), h('small', {}, st + (mine.length ? ' · ' + done + '/' + mine.length : '') + shiftTxt(v))));
   }));
 }
 function render() {

@@ -240,6 +240,27 @@ const fetch = async (url, opt = {}) => {
     r = await call('GET', '/api/driver/' + tok, null, {});
     assert.strictEqual(r.status, 200); assert.ok(r.body.stops.length > 0 && !('token' in r.body.vehicle)); ok('motorista vê só as próprias paradas');
     assert.strictEqual((await call('GET', '/api/driver/' + 'a'.repeat(24), null, {})).status, 404); ok('link inválido é recusado');
+    // jornada: KM inicial, encerrar com KM final, reabrir
+    {
+      const D = (pth, b) => call('POST', '/api/driver/' + tok + '/' + pth, b, {});
+      let g = (await call('GET', '/api/driver/' + tok, null, {})).body; assert.strictEqual(g.shift, null); assert.ok(Array.isArray(g.checks) && g.checks.length);
+      assert.strictEqual((await D('shift-end', { km: 100 })).status, 400, 'encerrar sem iniciar');
+      assert.strictEqual((await D('shift-start', { km: 'abc' })).status, 400, 'KM inválido');
+      assert.strictEqual((await D('shift-start', { date: '2020-01-01', km: 100 })).status, 400, 'só hoje');
+      let rs = await D('shift-start', { km: 48230, checks: [g.checks[0], 'inventado'] }); assert.strictEqual(rs.status, 200); assert.deepStrictEqual(rs.body.shift.checks, [g.checks[0]]);
+      const t0 = rs.body.shift.startAt; rs = await D('shift-start', { km: 48231 }); assert.strictEqual(rs.body.shift.kmStart, 48231); assert.strictEqual(rs.body.shift.startAt, t0, 'repetir só corrige o KM');
+      assert.strictEqual((await D('shift-end', { km: 48000 })).status, 400, 'final menor que inicial'); assert.strictEqual((await D('shift-end', { km: 60000 })).status, 400, 'mais de 3.000 km');
+      rs = await D('shift-end', { km: 48326 }); assert.strictEqual(rs.status, 200); assert.ok(rs.body.shift.endAt);
+      assert.strictEqual((await D('shift-start', { km: 48400 })).status, 400, 'dia encerrado não reinicia');
+      assert.ok((await call('GET', '/api/state')).body.shifts[v1.id + '@' + (await call('GET', '/api/driver/' + tok, null, {})).body.today].kmEnd === 48326, 'escritório vê a jornada');
+      assert.strictEqual((await D('shift-reopen', {})).status, 200); g = (await call('GET', '/api/driver/' + tok, null, {})).body; assert.ok(g.shift.startAt && !g.shift.endAt && !g.shift.kmEnd);
+      // dia seguinte: último KM vira referência e não aceita menor
+      const amanha = new Date(Date.parse(g.today + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
+      await D('shift-end', { km: 48330 }); const g2 = (await call('GET', '/api/driver/' + tok + '?date=' + amanha, null, {})).body;
+      assert.deepStrictEqual(g2.lastKm, { day: g.today, km: 48330 });
+      await D('shift-reopen', {});
+    }
+    ok('jornada do motorista: KM inicial, encerrar com KM final, reabrir, último KM como referência');
     assert.strictEqual((await call('POST', '/api/driver/' + tok + '/position', { lat: 999, lng: 0 }, {})).status, 400); ok('posição inválida é recusada');
     assert.strictEqual((await call('POST', '/api/driver/' + tok + '/position', { lat: -19.9, lng: -44.0 }, {})).status, 200);
     st = (await call('GET', '/api/state')).body; const sv = st.vehicles.find(v => v.id === v1.id);
