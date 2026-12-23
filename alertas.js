@@ -145,7 +145,8 @@ function createAlerts() {
       if (departSent.has(key) || x.departed || !x.deliveries) continue;
       departSent.add(key);
       out.push({ kind: 'nao_saiu', vehicleId: x.vehicle.id, at: now, detail: x.deliveries + ' entregas',
-        text: '*Veículo não saiu*\n' + vname(x.vehicle) + '\nAinda no depósito às ' + cfg.depart.time + '\n' + x.deliveries + (x.deliveries === 1 ? ' entrega programada' : ' entregas programadas') + ' para hoje' });
+        text: '*Veículo não saiu*\n' + vname(x.vehicle) + '\nAinda no depósito às ' + cfg.depart.time + '\n' + x.deliveries + (x.deliveries === 1 ? ' entrega programada' : ' entregas programadas') + ' para hoje' +
+          (x.shift === undefined ? '' : x.shift && x.shift.startAt ? '\nMotorista iniciou o dia às ' + local(x.shift.startAt).hm : '\nMotorista ainda não iniciou o dia') });
     }
     if (departSent.size > 500) departSent.clear();
     return out;

@@ -134,7 +134,8 @@ function publicState() {
   return {
     today: t, stateFrom: from, failReasons: FAIL_REASONS,
     vehicles: db.vehicles, deliveries: db.deliveries.filter(d => d.date >= from || isOpen(d)), settings: db.settings, summary: db.summary,
-    depot: mainDepot(), depots: db.depots, fences: db.fences, loadDepots: Object.fromEntries(Object.entries(db.loadDepots).filter(([k]) => k.split('@')[1] >= from)),
+    depot: mainDepot(), depots: db.depots, fences: db.fences,
+    shifts: Object.fromEntries(Object.entries(db.shifts || {}).filter(([k]) => k.split('@')[1] >= from)), loadDepots: Object.fromEntries(Object.entries(db.loadDepots).filter(([k]) => k.split('@')[1] >= from)),
     geoPending: db.deliveries.filter(d => d.geoStatus === 'pendente' && !d.clientId).length + db.clients.filter(c => c.geoStatus === 'pendente').length,
     clientCount: db.clients.length, clientFailed: db.clients.filter(c => c.geoStatus === 'falhou').length,
     tomtom: !!TOMTOM_KEY, reloc, relocLeft: TOMTOM_KEY ? db.clients.filter(relocEligible).length : 0,
@@ -222,6 +223,20 @@ const STATUSES = ['pendente', 'em_andamento', 'entregue', 'nao_entregue'];
 const FAIL_REASONS = ['Cliente ausente', 'Estabelecimento fechado', 'Endereço não encontrado', 'Recusado pelo cliente', 'Sem tempo / fora do horário', 'Problema com o veículo', 'Outro'];
 const RESCHEDULED = 'Reagendada';
 const routeKey = (vid, day) => vid + '@' + day;
+/* Jornada do dia do veículo: KM e hora de início e de encerramento, informados pelo motorista. */
+const shiftOf = (vid, day) => (db.shifts && db.shifts[routeKey(vid, day)]) || null;
+/* Último KM conhecido do veículo antes de um dia (final, senão inicial), para conferir o que o motorista digita. */
+function lastKmBefore(vid, day) {
+  let best = null;
+  for (const [k, x] of Object.entries(db.shifts || {})) {
+    const [id, d] = k.split('@');
+    if (id !== vid || d >= day) continue;
+    const km = x.kmEnd || x.kmStart;
+    if (km && (!best || d > best.day)) best = { day: d, km };
+  }
+  return best;
+}
+const SHIFT_CHECKS = ['Carga conferida', 'Documentos e notas no veículo', 'Pneus, luzes e combustível ok'];
 
 /* ---------------- viagens (cargas) ---------------- */
 /* Um veículo pode fazer mais de uma viagem no dia, voltando ao depósito para carregar. d.trip = 1, 2...; 0 ou vazio conta como 1. */
@@ -1200,7 +1215,7 @@ setInterval(() => {
     if (!A3_TOKEN) return;
     const t = today();
     const list = db.vehicles.filter(v => v.active !== false && A3.plateKey(v.plate) && v.tracker && Date.now() - v.tracker.at < 3 * 3600000)
-      .map(v => ({ vehicle: v, departed: v.outDay === t, deliveries: db.deliveries.filter(d => d.vehicleId === v.id && d.date === t && d.order > 0).length }));
+      .map(v => ({ vehicle: v, departed: v.outDay === t, shift: shiftOf(v.id, t), deliveries: db.deliveries.filter(d => d.vehicleId === v.id && d.date === t && d.order > 0).length }));
     const cfg = wppCfg(), now = Date.now();
     if (!Alerts.inQuiet(cfg, now)) dispatch(alerts.onMinute(cfg, list, now), false);   // "não saiu" espera o silêncio acabar
   } catch (e) { console.error('Alertas: ' + e.message); }
@@ -1321,7 +1336,7 @@ async function historyOf(vid, from, to) {
   });
   /* Plano e entregas de cada dia. Sem plano guardado (ainda não saiu, ou saiu antes desta função existir): usa o plano atual. */
   const plans = days.map((d, i) => ({
-    day: d, plan: saveds[i] || planOf(v, d, null), planSaved: !!saveds[i],
+    day: d, plan: saveds[i] || planOf(v, d, null), planSaved: !!saveds[i], shift: shiftOf(v.id, d),
     deliveries: db.deliveries.filter(x => x.vehicleId === v.id && x.date === d).map(x => ({ id: x.id, client: x.client, code: x.code || '', lat: x.lat, lng: x.lng, status: x.status, deliveredAt: x.deliveredAt || null, failedAt: x.failedAt || null }))
   }));
   const last = plans[plans.length - 1], depot = depotFor(v.id, last.day);
@@ -1389,7 +1404,7 @@ async function tvData() {
       lat: validLat(num(v.lat)) ? v.lat : null, lng: validLng(num(v.lng)) ? v.lng : null,
       speed: t && typeof t.speed === 'number' ? t.speed : null, at: v.updatedAt || null, address: t && t.address ? String(t.address).slice(0, 120) : '',
       next: next ? next.client : '', total: mine.length, done: mine.filter(d => d.status === 'entregue').length, failed: mine.filter(d => d.status === 'nao_entregue').length,
-      km: Math.round(tracks[i].km * 10) / 10, departAt: tracks[i].departAt, plannedKm: r && r.distanceM ? Math.round(r.distanceM / 100) / 10 : null
+      km: Math.round(tracks[i].km * 10) / 10, departAt: tracks[i].departAt || (shiftOf(v.id, day) || {}).startAt || null, started: !!shiftOf(v.id, day), plannedKm: r && r.distanceM ? Math.round(r.distanceM / 100) / 10 : null
     };
   });
   const alerts = (db.alertLog || []).filter(a => a.status !== 'simulacao' && dayOf(a.at) === day);
@@ -2232,7 +2247,10 @@ async function driverApi(req, res, token, action, url) {
     const dp = depotFor(v.id, day);
     return json(res, 200, { vehicle: { name: v.name, plate: v.plate, driver: v.driver, active: v.active, tracked: v.posSource === 'rastreador' && trackerGood(v.tracker) },
       depot: dp ? { id: dp.id, name: dp.name, address: dp.address, lat: dp.lat, lng: dp.lng } : null, depotChosen: !!db.loadDepots[routeKey(v.id, day)],
-      depots: db.depots.map(x => ({ id: x.id, name: x.name, address: x.address })), date: day, today: today(), reasons: FAIL_REASONS, stops: mine, hasClients: db.clients.length > 0 });
+      depots: db.depots.map(x => ({ id: x.id, name: x.name, address: x.address })), date: day, today: today(), reasons: FAIL_REASONS, stops: mine, hasClients: db.clients.length > 0,
+      shift: shiftOf(v.id, day), lastKm: lastKmBefore(v.id, day), checks: SHIFT_CHECKS, kind: v.kind || 'van',
+      trackerKm: day === today() && v.posSource === 'rastreador' ? Math.round((await tvTrack(v, day)).km * 10) / 10 : null,
+      plannedKm: (db.routes[routeKey(v.id, day)] || {}).distanceM ? Math.round(db.routes[routeKey(v.id, day)].distanceM / 100) / 10 : null });
   }
   if (action === 'position' && m === 'POST') {
     const b = await readBody(req, 2000), lat = num(b.lat), lng = num(b.lng);
@@ -2260,6 +2278,36 @@ async function driverApi(req, res, token, action, url) {
     const b = await readBody(req, 2000), day = planDay(b.date);
     setLoadDepot(v, day, str(b.depotId, 40));
     return json(res, 200, { ok: true });
+  }
+  /* Começar o dia: KM inicial obrigatório. Repetir antes de encerrar só corrige o KM. */
+  if (action === 'shift-start' && m === 'POST') {
+    const b = await readBody(req, 4000), day = today();
+    if (b.date && dayParam(b.date) !== day) throw new HttpError(400, 'Só dá para iniciar o dia de hoje.');
+    const km = Math.round(Number(b.km));
+    if (!Number.isFinite(km) || km < 0 || km > 9999999) throw new HttpError(400, 'Informe o KM do painel.');
+    const last = lastKmBefore(v.id, day);
+    if (last && km < last.km) throw new HttpError(400, 'O KM ' + km.toLocaleString('pt-BR') + ' é menor que o último registrado (' + last.km.toLocaleString('pt-BR') + '). Confira o painel.');
+    const k = routeKey(v.id, day), cur = db.shifts[k];
+    if (cur && cur.endAt) throw new HttpError(400, 'O dia já foi encerrado.');
+    const checks = Array.isArray(b.checks) ? b.checks.map(String).filter(x => SHIFT_CHECKS.includes(x)) : [];
+    db.shifts[k] = cur ? { ...cur, kmStart: km, checks, kmFixedAt: Date.now() } : { startAt: Date.now(), kmStart: km, checks, endAt: null, kmEnd: null };
+    changed(); return json(res, 200, { ok: true, shift: db.shifts[k] });
+  }
+  if (action === 'shift-end' && m === 'POST') {
+    const b = await readBody(req, 2000), day = b.date ? dayParam(b.date) : today(), k = routeKey(v.id, day), cur = db.shifts[k];
+    if (!cur) throw new HttpError(400, 'O dia ainda não foi iniciado.');
+    const km = Math.round(Number(b.km));
+    if (!Number.isFinite(km) || km < cur.kmStart) throw new HttpError(400, 'O KM final precisa ser maior que o inicial (' + cur.kmStart.toLocaleString('pt-BR') + ').');
+    if (km - cur.kmStart > 3000) throw new HttpError(400, 'Mais de 3.000 km num dia? Confira o KM final.');
+    cur.kmEnd = km; cur.endAt = cur.endAt || Date.now();
+    changed(); return json(res, 200, { ok: true, shift: cur });
+  }
+  /* Encerrou sem querer: reabre (só no mesmo dia). */
+  if (action === 'shift-reopen' && m === 'POST') {
+    const k = routeKey(v.id, today()), cur = db.shifts[k];
+    if (!cur || !cur.endAt) throw new HttpError(400, 'O dia não está encerrado.');
+    cur.endAt = null; cur.kmEnd = null;
+    changed(); return json(res, 200, { ok: true, shift: cur });
   }
   if (action === 'carry' && m === 'POST') {
     const day = dayParam((await readBody(req, 2000)).date);
@@ -2362,6 +2410,7 @@ function migrate() {
   if (!Array.isArray(db.users)) db.users = [];
   if (!db.sessions || typeof db.sessions !== 'object') db.sessions = {};
   if (!db.loadDepots || typeof db.loadDepots !== 'object') db.loadDepots = {};
+  if (!db.shifts || typeof db.shifts !== 'object') db.shifts = {};
   /* Veículos cadastrados antes do campo Tipo: "van" no nome é van, o resto é caminhão (dá para trocar em Editar). */
   for (const v of db.vehicles) if (!KINDS.includes(v.kind)) v.kind = /\bvan\b/.test(norm(v.name)) ? 'van' : 'caminhao';
   /* Antes do rastreador, a posição do veículo era sempre a do celular. */
@@ -2449,7 +2498,7 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     if (p === '/healthz') return json(res, 200, { ok: true });
     res.setHeader('X-Frame-Options', 'DENY');
-    const m = p.match(/^\/m\/([a-f0-9]{16,64})$/), d = p.match(/^\/api\/driver\/([a-f0-9]{16,64})(?:\/(position|deliver|clients|stop|stop-remove|stop-move|optimize|status|carry|depot))?$/);
+    const m = p.match(/^\/m\/([a-f0-9]{16,64})$/), d = p.match(/^\/api\/driver\/([a-f0-9]{16,64})(?:\/(position|deliver|clients|stop|stop-remove|stop-move|optimize|status|carry|depot|shift-start|shift-end|shift-reopen))?$/);
     const ses = Users.sessionOf(db, req), go = to => { res.writeHead(302, { Location: to, 'Cache-Control': 'no-store' }); res.end(); };
     if (p === '/api/login' && req.method === 'POST') return await login(req, res);
     if (p === '/api/logout' && req.method === 'POST') { if (ses) { delete db.sessions[ses.key]; persist(); } return jsonCookie(res, Users.setCookie(req, '', 0), { ok: true }); }
