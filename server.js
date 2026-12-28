@@ -1736,7 +1736,7 @@ async function planWeek(b) {
   const rows = new Map();
   for (const r of (Array.isArray(b.orders) ? b.orders : []).slice(0, 2000)) {
     const number = str(r && r.number, 20), boxes = Math.ceil(num(r && r.boxes) || 0);
-    if (number && !rows.has(number)) rows.set(number, { number, boxes, code: str(r.code, 40), client: str(r.client, 120) || 'Sem nome', date: validDay(r.date) ? r.date : today() });
+    if (number && !rows.has(number)) rows.set(number, { number, boxes, code: str(r.code, 40), client: str(r.client, 120) || 'Sem nome', date: validDay(r.date) ? r.date : today(), sale: num(r.sale), cmv: num(r.cmv) });
   }
   if (!rows.size) throw new HttpError(400, 'Nenhum pedido para planejar.');
   /* Junta os pedidos do mesmo cliente e separa o que não dá para planejar. */
@@ -1745,10 +1745,13 @@ async function planWeek(b) {
     const k = known.get(r.number);
     if (k && !(k.state === 'painel' && b.replan === true)) { already.push({ number: r.number, client: r.client, boxes: r.boxes, state: k.state, date: k.date }); continue; }
     if (r.boxes <= 0) { pending.push({ code: r.code, client: r.client, boxes: 0, orders: [r.number], reason: 'Pedido sem caixas' }); continue; }
-    const g = groups.get(r.code) || { code: r.code, client: r.client, boxes: 0, orders: [], date: r.date };
+    const g = groups.get(r.code) || { code: r.code, client: r.client, boxes: 0, orders: [], date: r.date, sale: 0, cmv: 0 };
+    for (const f of ['sale', 'cmv']) g[f] = g[f] === null || r[f] === null ? null : g[f] + r[f];
     g.boxes += r.boxes; g.orders.push(r.number); if (r.date < g.date) g.date = r.date;
     groups.set(r.code, g);
   }
+  /* Venda e CMV da parte do pedido que vai em cada carga. */
+  const partOf = (g, q) => ({ sale: g.sale === null ? null : g.sale * q / g.boxes, cmv: g.cmv === null ? null : g.cmv * q / g.boxes });
   const units = [];
   for (const g of groups.values()) {
     const c = byCode.get(norm(g.code)), out = { code: g.code, client: g.client, boxes: g.boxes, orders: g.orders };
@@ -1759,7 +1762,7 @@ async function planWeek(b) {
     const words = nameWords(c.name);
     if (words.length && nameWords(g.client).length && !nameWords(g.client).some(w => words.includes(w))) warnings.push('Código ' + g.code + ': no relatório é "' + g.client + '" e no cadastro do painel é "' + c.name + '". Confira se é o mesmo cliente.');
     /* Pedido maior que a van: divide em cargas cheias e o resto. */
-    for (let left = g.boxes, part = 1; left > 0; left -= cap, part++) units.push({ key: c.id + (part > 1 ? '#' + part : ''), clientId: c.id, code: g.code, client: c.name, city: c.city || '', bairro: c.bairro || '', address: c.address, approx: !!c.approx, lat: c.lat, lng: c.lng, boxes: Math.min(left, cap), orders: g.orders, date: g.date });
+    for (let left = g.boxes, part = 1; left > 0; left -= cap, part++) units.push({ key: c.id + (part > 1 ? '#' + part : ''), clientId: c.id, code: g.code, client: c.name, city: c.city || '', bairro: c.bairro || '', address: c.address, approx: !!c.approx, lat: c.lat, lng: c.lng, boxes: Math.min(left, cap), orders: g.orders, date: g.date, ...partOf(g, Math.min(left, cap)) });
   }
   const mx = await travelMatrix([depot, ...units]), min = mx.min, idx = new Map(units.map((u, i) => [u.key, i]));
   const serve = q => q.reduce((t, i) => t + o.stopMin + units[i].boxes * o.boxMin, 0);
@@ -1790,6 +1793,13 @@ async function planWeek(b) {
     l.minutes = along(min, l.r) + serve(l.r); l.km = along(mx.km, l.r); l.boxes = l.r.reduce((t, i) => t + units[i].boxes, 0);
     dayMin.set(k, (dayMin.get(k) || 0) + l.minutes + (l.trip > 1 ? LOAD_MIN : 0));
   }
+  /* Quanto cada parada aumenta a rota (km). Se a soma passar do total, reduz na mesma proporção. */
+  const withDetour = (r, km) => {
+    const at = i => (i < 0 || i >= r.length ? 0 : r[i] + 1);
+    const ds = r.map((x, i) => Math.max(0, mx.km[at(i - 1)][x + 1] + mx.km[x + 1][at(i + 1)] - mx.km[at(i - 1)][at(i + 1)]));
+    const sum = ds.reduce((t, x) => t + x, 0), f = sum > km ? km / sum : 1;
+    return r.map((x, i) => ({ ...pub(x), detour: ds[i] * f }));
+  };
   const pub = i => { const { lat, lng, date, ...u } = units[i]; return { ...u, since: date }; };
   const out = loads.map(l => {
     const k = routeKey(l.vehicleId, l.date), pct = l.boxes / cap, total = dayMin.get(k), why = [];
@@ -1799,10 +1809,30 @@ async function planWeek(b) {
     else if (pct < Plan.LOW) { level = 'warn'; why.push('ocupação abaixo de 80%: sobra espaço para mais pedidos'); }
     if (l.trip > o.tripsPerDay) { level = 'bad'; why.push('mais de ' + o.tripsPerDay + ' viagens no dia'); }
     if (total > o.workMin + 1) { if (level === 'ok') level = 'warn'; why.push('o dia da van passa da jornada'); }
-    return { vehicleId: l.vehicleId, date: l.date, trip: l.trip, boxes: l.boxes, pct: Math.round(pct * 1000) / 10, free: cap - l.boxes, km: Math.round(l.km), minutes: Math.round(l.minutes), dayMinutes: Math.round(total), level, why, items: l.r.map(pub) };
+    return { vehicleId: l.vehicleId, date: l.date, trip: l.trip, boxes: l.boxes, pct: Math.round(pct * 1000) / 10, free: cap - l.boxes, km: Math.round(l.km), kmx: l.km, minutes: Math.round(l.minutes), dayMinutes: Math.round(total), level, why, items: withDetour(l.r, l.km) };
   });
+  /* Cargas que poderiam ir juntas numa van só, com a rota refeita: a tela usa para sugerir quando uma saída não compensa. */
+  const joins = [];
+  if (loads.length <= 40) loads.forEach((a, i) => loads.forEach((z, j) => {
+    if (i === j || a.boxes + z.boxes > cap) return;
+    const r = Plan.twoOpt([...z.r, ...a.r].map(x => x + 1), min).map(x => x - 1), km = along(mx.km, r), kz = routeKey(z.vehicleId, z.date);
+    const day = dayMin.get(kz) - z.minutes + along(min, r) + serve(r) - (kz === routeKey(a.vehicleId, a.date) ? a.minutes + LOAD_MIN : 0);
+    if (day <= o.workMin + 1) joins.push({ from: i, to: j, kmx: km, items: withDetour(r, km) });
+  }));
   const boxes = out.reduce((t, l) => t + l.boxes, 0);
-  return { cap, depot: depot.name, loads: out, left: left.map(pub), pending, already, warnings, estimated: mx.estimated, totals: { orders: rows.size, boxes, loads: out.length, pct: out.length ? Math.round(boxes / (cap * out.length) * 1000) / 10 : 0, days: new Set(out.map(l => l.date)).size, pendingBoxes: pending.reduce((t, x) => t + x.boxes, 0) } };
+  return { cap, depot: depot.name, loads: out, joins, left: left.map(pub), pending, already, warnings, estimated: mx.estimated, totals: { orders: rows.size, boxes, loads: out.length, pct: out.length ? Math.round(boxes / (cap * out.length) * 1000) / 10 : 0, days: new Set(out.map(l => l.date)).size, pendingBoxes: pending.reduce((t, x) => t + x.boxes, 0) } };
+}
+/* Custos da viagem, usados na viabilidade. Ficam fora do estado enviado às páginas: só o administrador lê e muda. */
+const COST_FIELDS = { fuel: 100, wear: 100, food: 1e5, wage: 1e5, toll: 1e5, tax: 100, meta: 100 };
+const costNum = (v, max) => { const x = v === '' || v === null || v === undefined ? null : num(v); if (x === null) return null; if (x < 0 || x > max) throw new HttpError(400, 'Valor de custo inválido.'); return x; };
+function planCosts() { const c = db.planCosts || {}; return { ...Object.fromEntries(Object.keys(COST_FIELDS).map(k => [k, c[k] === undefined ? null : c[k]])), kml: { ...(c.kml || {}) } }; }
+function savePlanCosts(b) {
+  const next = planCosts();
+  for (const [k, max] of Object.entries(COST_FIELDS)) if (b[k] !== undefined) next[k] = costNum(b[k], max);
+  if (b.kml && typeof b.kml === 'object') for (const v of db.vehicles) if (b.kml[v.id] !== undefined) next.kml[v.id] = costNum(b.kml[v.id], 100);
+  for (const id of Object.keys(next.kml)) if (next.kml[id] === null || !db.vehicles.some(v => v.id === id)) delete next.kml[id];
+  db.planCosts = next; persist();
+  return next;
 }
 /* Transforma a proposta em entregas do painel, uma por cliente em cada viagem. */
 function applyPlan(b) {
@@ -2197,6 +2227,8 @@ async function adminApi(req, res, url, p, ses) {
   }
   if (p === '/api/clients/clear' && m === 'POST') { db.clients = []; changed(); return json(res, 200, { ok: true }); }
   if (p === '/api/plan' && m === 'POST') return json(res, 200, await planWeek(await readBody(req, 3e6)));
+  if (p === '/api/plan/costs' && m === 'GET') return json(res, 200, planCosts());
+  if (p === '/api/plan/costs' && m === 'PUT') return json(res, 200, savePlanCosts(await readBody(req)));
   if (p === '/api/plan/apply' && m === 'POST') return json(res, 200, applyPlan(await readBody(req, 3e6)));
   if (p === '/api/optimize' && m === 'POST') return json(res, 200, await optimize(dayParam((await readBody(req, 2000)).date)));
   if (p === '/api/day/delete-open' && m === 'POST') {

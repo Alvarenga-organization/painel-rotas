@@ -1007,8 +1007,43 @@ $('#pl-file').addEventListener('change', async e => {
   }
   plOrders = [...by.values()];
   note.className = 'hint' + (warn ? ' warn' : ''); note.textContent = msgs.join(' ');
+  const billed = plOrders.filter(o => o.billed).length;
+  $('#pl-billed').hidden = !billed; $('#pl-open').checked = true;
+  $('#pl-opent').textContent = 'Planejar só os não faturados (' + (plOrders.length - billed) + ' de ' + plOrders.length + ' pedidos)';
   $('#pl-form').hidden = !plOrders.length; renderPlanForm();
 });
+const planOrders = () => ($('#pl-open').checked ? plOrders.filter(o => !o.billed) : plOrders);
+
+/* Custos da viagem: guardados no servidor, só para o administrador. */
+let plCosts = null, plCostT = null, plCostSeq = 0;
+const COST_ROWS = [['fuel', 'Combustível', 'R$ por litro'], ['wear', 'Desgaste', 'R$ por km: pneu, óleo, manutenção'], ['food', 'Alimentação da equipe', 'R$ por van, por dia'], ['wage', 'Salário da equipe', 'R$ por van, por dia'], ['toll', 'Pedágio', 'R$ por viagem'], ['tax', 'Impostos e comissão', '% da venda, se não estiver no CMV'], ['meta', 'Lucro mínimo', '% da venda para ser viável. Vazio: 10%']];
+const brl = (x, c = 0) => (Math.round(x * 10 ** c) < 0 ? '−' : '') + 'R$ ' + Math.abs(x).toLocaleString('pt-BR', { minimumFractionDigits: c, maximumFractionDigits: c });
+/* "6,50", "6.50" e "1.250,00" viram número; vazio vira null; texto inválido, undefined. */
+function readNum(s) { let t = String(s).trim(); if (!t) return null; if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); return /^\d+(\.\d+)?$/.test(t) ? Number(t) : undefined; }
+const showNum = x => (x === null || x === undefined ? '' : String(x).replace('.', ','));
+async function loadCosts() {
+  if (S.readOnly || !S.vehicles.length) return;
+  try { if (!plCosts) plCosts = await api('GET', '/api/plan/costs'); renderCosts(); renderPlan(); } catch (e) { toast(e.message); }
+}
+function renderCosts() {
+  const box = $('#pl-costf'), key = S.vehicles.map(v => v.id + v.name).join();
+  if (box.dataset.k !== key) {
+    box.dataset.k = key;
+    const row = (id, name, tip, value, set) => h('label', { class: 'plcrow', for: id }, h('span', {}, h('b', {}, name), h('small', {}, tip)),
+      h('input', { id, type: 'text', inputmode: 'decimal', autocomplete: 'off', value: showNum(value), oninput: e => { const x = readNum(e.target.value); e.target.setAttribute('aria-invalid', String(x === undefined)); if (x === undefined) return; set(x); costSummary(); clearTimeout(plCostT); plCostT = setTimeout(saveCosts, 600); } }));
+    box.replaceChildren(...S.vehicles.map(v => row('pc-k-' + v.id, 'Consumo: ' + v.name, 'km por litro', plCosts.kml[v.id], x => { plCosts.kml[v.id] = x; })),
+      ...COST_ROWS.map(([k, name, tip]) => row('pc-' + k, name, tip, plCosts[k], x => { plCosts[k] = x; })));
+  }
+  costSummary();
+}
+function costSummary() {
+  const c = plCosts, empty = COST_ROWS.filter(([k]) => ['wear', 'food', 'wage', 'toll'].includes(k) && c[k] === null).map(r => r[1].toLowerCase());
+  $('#pl-costsum').textContent = c.fuel ? 'Litro a ' + brl(c.fuel, 2) + '. ' + (empty.length ? 'Ainda vazio: ' + empty.join(', ') + '.' : 'Toque para mudar.') : 'Preencha para ver se cada saída compensa.';
+}
+async function saveCosts() {
+  const seq = ++plCostSeq;
+  try { await api('PUT', '/api/plan/costs', plCosts); if (seq === plCostSeq) renderPlan(); } catch (e) { toast('Custos não salvos: ' + e.message); }
+}
 function renderPlanForm() {
   const vb = $('#pl-vans'), key = S.vehicles.map(v => v.id + v.name + v.kind + v.active).join();
   if (vb.dataset.k !== key) {
@@ -1022,7 +1057,7 @@ function renderPlanForm() {
   }
 }
 const checked = sel => [...document.querySelectorAll(sel + ' input:checked')].map(x => x.value);
-const planBody = () => ({ orders: plOrders.map(({ number, date, code, client, boxes }) => ({ number, date, code, client, boxes })), vans: checked('#pl-vans'), days: checked('#pl-days'), cap: +$('#pl-cap').value, tripsPerDay: +$('#pl-trips').value, workH: +$('#pl-work').value, stopMin: +$('#pl-stop').value, maxKm: +$('#pl-max').value, replan: $('#pl-replan').checked });
+const planBody = () => ({ orders: planOrders().map(({ number, date, code, client, boxes, sale, cmv }) => ({ number, date, code, client, boxes, sale, cmv })), vans: checked('#pl-vans'), days: checked('#pl-days'), cap: +$('#pl-cap').value, tripsPerDay: +$('#pl-trips').value, workH: +$('#pl-work').value, stopMin: +$('#pl-stop').value, maxKm: +$('#pl-max').value, replan: $('#pl-replan').checked });
 let plSent = null;
 async function runPlan(body) {
   if (plBusy) return; plBusy = true;
@@ -1030,7 +1065,7 @@ async function runPlan(body) {
   try { plan = await api('POST', '/api/plan', body); plSent = { ...body, loads: undefined }; renderPlan(); }
   catch (e) { toast(e.message); } finally { plBusy = false; b.disabled = false; b.textContent = 'Gerar proposta'; }
 }
-$('#pl-form').addEventListener('submit', e => { e.preventDefault(); runPlan(planBody()); });
+$('#pl-form').addEventListener('submit', e => { e.preventDefault(); if (!planOrders().length) return toast('Todos os pedidos deste relatório já foram faturados. Desmarque a opção do passo 1 para planejar mesmo assim.'); runPlan(planBody()); });
 /* Move um cliente para outra carga, para uma viagem nova ou para fora da semana, e refaz as contas. */
 function movePlan(key, to) {
   const loads = plan.loads.map(l => ({ vehicleId: l.vehicleId, date: l.date, trip: l.trip, keys: l.items.map(i => i.key).filter(k => k !== key) }));
@@ -1040,7 +1075,43 @@ function movePlan(key, to) {
 }
 const vName = id => (S.vehicles.find(v => v.id === id) || { name: 'Veículo removido' }).name;
 const pctTxt = p => p.toFixed(1).replace('.', ',') + '%';
-const LEVEL = { ok: ['✓ Viável', 'ok'], warn: ['! Viável com atenção', 'warn'], bad: ['✕ Não recomendada', 'alta'] };
+const LEVEL = { ok: ['✓ Boa ocupação', 'ok'], warn: ['! Ocupação ou jornada', 'warn'], bad: ['✕ Ajustar carga', 'alta'] };
+const MARK = { ok: '✓ Viável', warn: '! Atenção', bad: '✕ Inviável', none: 'Sem cálculo' };
+const loadName = l => vName(l.vehicleId) + ', ' + wdName(l.date) + ' ' + fmtDay(l.date) + ', viagem ' + l.trip;
+const plOpen = new Set(); // contas abertas ("Ver a conta")
+const noneText = r => (r.reason === 'custos' ? 'Falta preencher: ' + r.missing.join(' e ') + ', em Custos da viagem.' : 'O relatório não traz a venda ou o CMV de: ' + r.noData.slice(0, 3).join(', ') + (r.noData.length > 3 ? '…' : '') + '.');
+/* A van deve sair? Veredito, lucro, mínimo de caixas e a conta da viagem. */
+function viabBox(l, r, tip) {
+  if (r.level === 'none') return h('p', { class: 'hint warn' }, 'Viabilidade: ' + noneText(r));
+  const title = r.over ? '✕ Passa da capacidade da van' : { ok: '✓ Viável: pode sair', warn: '! Atenção: sobra pouco', bad: '✕ Inviável: não compensa sair' }[r.level];
+  const text = r.over ? 'Tire ' + (r.boxes - plan.cap) + ' caixas desta viagem.' : r.min === null ? 'Esta carga não deixa margem.' : r.profit < 0 ? 'Leva ' + fmtInt(r.boxes) + ' caixas e precisa de ' + fmtInt(r.min) + '. Faltam ' + fmtInt(Math.max(1, r.min - r.boxes)) + '.' : 'Se paga com ' + fmtInt(r.min) + ' caixas e leva ' + fmtInt(r.boxes) + '.';
+  const key = l.vehicleId + l.date + l.trip, line = (name, v, b) => h('div', { class: b ? 'b' : '' }, h('span', {}, name), h('span', {}, brl(v, 2)));
+  return h('div', { class: 'viab' },
+    h('div', { class: 'verdict ' + r.level }, h('b', {}, title), h('span', {}, text)),
+    h('div', { class: 'vprofit' }, h('span', { class: 'hint' }, 'Lucro operacional da viagem'), h('b', { class: 'tx-' + (r.profit < 0 ? 'bad' : r.level) }, brl(r.profit))),
+    tip ? h('button', { class: 'btn primary vtip', type: 'button', onclick: () => joinLoads(plan.loads.indexOf(l), tip.to) }, 'Juntar com ' + loadName(plan.loads[tip.to]) + ': ' + brl(tip.gain) + ' a mais de lucro') : null,
+    h('details', { open: plOpen.has(key), ontoggle: e => { if (e.target.open) plOpen.add(key); else plOpen.delete(key); } }, h('summary', {}, 'Ver a conta'),
+      h('div', { class: 'vsum' }, line('Margem das caixas', r.margin, true), line('Combustível, ' + fmtKm(l.kmx), -r.fuel), line('Desgaste', -r.wear), line('Equipe', -r.team), line('Pedágio', -r.toll), line('Lucro operacional', r.profit, true))));
+}
+/* Junta duas cargas numa só e refaz as contas. */
+function joinLoads(from, to) {
+  const keys = l => l.items.map(i => i.key), out = plan.loads.map(l => ({ vehicleId: l.vehicleId, date: l.date, trip: l.trip, keys: keys(l) }));
+  out[to].keys.push(...out[from].keys); out.splice(from, 1);
+  runPlan({ ...plSent, loads: out });
+}
+/* Resumo da proposta: cada saída e quantos pedidos compensam. */
+function viabSummary(rs) {
+  const calc = rs.filter(r => r.level !== 'none'), n = { ok: 0, warn: 0, bad: 0 };
+  if (!calc.length) return h('div', { class: 'card plissue' }, h('h3', {}, 'Viabilidade ainda não calculada'), h('p', { class: 'hint' }, noneText(rs[0])), rs[0].reason === 'custos' ? h('button', { class: 'btn small', type: 'button', onclick: () => { const d = $('#pl-costs'); d.open = true; d.scrollIntoView({ block: 'start' }); } }, 'Preencher os custos') : null);
+  calc.forEach(r => r.items.forEach(i => n[i.level]++));
+  const sum = Viab.total(calc);
+  return h('section', { class: 'vsummary' },
+    h('span', { class: 'hint' }, 'Lucro operacional da proposta' + (calc.length < rs.length ? ' (' + calc.length + ' de ' + rs.length + ' viagens calculadas)' : '')), h('b', { class: 'vtotal tx-' + (sum < 0 ? 'bad' : 'ok') }, brl(sum)),
+    h('h3', {}, 'A van deve sair?'),
+    plan.loads.map((l, i) => h('div', { class: 'vline' }, h('span', {}, loadName(l)), h('b', { class: 'tx-' + rs[i].level }, rs[i].over ? '✕ Tirar carga' : { ok: '✓ Pode sair', warn: '! Sobra pouco', bad: '✕ Não compensa', none: 'Sem cálculo' }[rs[i].level]))),
+    h('h3', {}, 'Pedidos dos clientes'),
+    h('div', { class: 'vcount' }, [['ok', 'Viáveis'], ['warn', 'Atenção'], ['bad', 'Inviáveis']].map(([k, t]) => h('div', { class: k }, h('b', {}, n[k]), h('span', { class: 'tx-' + k }, t)))));
+}
 function planMoveSelect(it, cur) {
   const slots = plSent.days.flatMap(d => plSent.vans.map(v => [v, d])).filter(([v, d]) => plan.loads.filter(l => l.vehicleId === v && l.date === d).length < plSent.tripsPerDay);
   return h('select', { class: 'plmove', 'aria-label': 'Mudar a carga de ' + it.client, onchange: e => movePlan(it.key, e.target.value) }, h('option', { value: '' }, cur === null ? 'Incluir em…' : 'Mover…'),
@@ -1060,16 +1131,21 @@ function renderPlan() {
   if (!plan.loads.length) { box.append(h('div', { class: 'empty' }, 'Nenhuma carga para planejar com estes pedidos.')); return; }
   const card = (label, value, sub) => h('div', { class: 'stat' }, h('span', { class: 'lbl' }, label), h('b', {}, value), h('small', {}, sub));
   box.append(h('div', { class: 'stats' }, card('Caixas planejadas', fmtInt(t.boxes), 'de ' + t.orders + ' pedidos lidos'), card('Viagens', String(t.loads), 'em ' + t.days + ' dia' + (t.days > 1 ? 's' : '')), card('Ocupação média', pctTxt(t.pct), 'de ' + plan.cap + ' caixas'), card('Saída', plan.depot, plan.estimated ? 'tempos estimados em linha reta' : 'tempos pelas ruas')));
+  const rs = plCosts ? Viab.all(plan.loads, plCosts, plan.cap) : null, tips = rs ? Viab.suggest(plan.loads, plan.joins, plCosts, plan.cap) : [];
+  if (rs) box.append(viabSummary(rs));
   let day = '';
   plan.loads.forEach((l, i) => {
+    const r = rs && rs[i], calc = r && r.level !== 'none';
     if (l.date !== day) { day = l.date; const ds = plan.loads.filter(x => x.date === day); box.append(h('h2', { class: 'plday' }, dayLabel(day), h('span', { class: 'hint' }, ds.length + ' viage' + (ds.length > 1 ? 'ns' : 'm') + ' · ' + fmtInt(ds.reduce((s, x) => s + x.boxes, 0)) + ' caixas'))); }
     box.append(h('section', { class: 'vcard plload', style: '--c:' + colorOf(l.vehicleId) },
       h('div', { class: 'vhead' }, h('h2', {}, vName(l.vehicleId) + ' · Viagem ' + l.trip), h('span', { class: 'chip ' + LEVEL[l.level][1] }, LEVEL[l.level][0])),
+      r ? viabBox(l, r, tips[i]) : null,
       h('div', { class: 'plsum' }, h('b', {}, l.boxes + ' / ' + plan.cap + ' caixas'), h('span', {}, pctTxt(l.pct) + ' ocupada'), h('span', {}, l.free >= 0 ? 'restam ' + l.free : 'excesso de ' + -l.free)),
       h('div', { class: 'progress' }, h('i', { style: 'width:' + Math.min(100, l.pct) + '%;background:var(' + ({ ok: '--good', warn: '--warn', bad: '--alta' })[l.level] + ')' })),
-      h('p', { class: 'hint' }, l.items.length + ' clientes · cerca de ' + l.km + ' km e ' + fmtMin(l.minutes) + (plan.loads.filter(x => x.vehicleId === l.vehicleId && x.date === l.date).length > 1 ? ' · dia da van: ' + fmtMin(l.dayMinutes) : '')),
+      h('p', { class: 'hint' }, l.items.length + (l.items.length > 1 ? ' clientes' : ' cliente') + ' · cerca de ' + l.km + ' km e ' + fmtMin(l.minutes) + (plan.loads.filter(x => x.vehicleId === l.vehicleId && x.date === l.date).length > 1 ? ' · dia da van: ' + fmtMin(l.dayMinutes) : '')),
       l.why.length ? h('p', { class: 'hint warn' }, 'Atenção: ' + l.why.join('; ') + '.') : null,
-      l.items.map((it, n) => h('div', { class: 'plrow' }, h('span', { class: 'plnum' }, n + 1), h('div', {}, planName(it), planMoveSelect(it, i)), h('b', {}, it.boxes + ' cx')))));
+      l.items.map((it, n) => h('div', { class: 'plrow' }, h('span', { class: 'plnum' }, n + 1), h('div', {}, planName(it), calc && r.items[n].why ? h('div', { class: 'vwhy' }, r.items[n].why) : null, planMoveSelect(it, i)),
+        h('div', { class: 'plval' }, h('b', {}, it.boxes + ' cx'), calc ? [h('span', { class: 'vmark ' + r.items[n].level }, MARK[r.items[n].level]), h('span', { class: 'plnum' }, brl(r.items[n].profit))] : null)))));
   });
   box.append(h('div', { class: 'card plapply' }, h('p', { class: 'hint' }, 'Ao enviar, cada cliente vira uma entrega no dia, na van e na viagem acima, com a rota traçada e a lista no celular do motorista.'), h('button', { class: 'btn primary', type: 'button', onclick: applyPlan }, 'Enviar ' + t.loads + ' viagens para o painel')));
 }
@@ -1274,6 +1350,7 @@ function selectTab(p) {
   { const t = TABS.find(x => x[1] === p); if (t && $('#' + t[0]).parentElement.scrollWidth > $('#' + t[0]).parentElement.clientWidth) $('#' + t[0]).scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); }
   selectedTab = p;
   TABS.forEach(([t2, p2]) => { $('#' + t2).setAttribute('aria-selected', String(p2 === p)); $('#' + p2).hidden = p2 !== p; });
+  if (p === 'p-plan') loadCosts();
   if (p === 'p-cmap' && prev !== 'p-cmap') { showClientLayer(true); loadClientMap(); }
   if (prev === 'p-cmap' && p !== 'p-cmap') showClientLayer(false);
   if (p === 'p-plan') renderPlanForm();

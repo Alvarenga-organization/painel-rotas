@@ -879,6 +879,34 @@ const fetch = async (url, opt = {}) => {
       [...head(500), ...line(480, [40, '5'], [84, 'GRANEL 100X90G'], [417, '5,00'], [474, '1,00'], [513, '5,00'], [597, '0,00']), ...line(100, [30, 'Quantidade de pedidos'], [130, '2'], [200, 'A vista']), ...line(90, [30, 'Quantidade vendida'], [130, '1.215,00'], [200, 'Quantidade devolvida'], [300, '4,00'])]]);
     assert.deepStrictEqual(pr1.orders.map(o => [o.number, o.date, o.code, o.client, o.boxes]), [['9001', '2026-12-09', '71', 'LOJA TESTE (ANA)', 1206], ['9002', '2026-12-16', '72', 'OUTRA LOJA 123', 5]]);
     assert.deepStrictEqual(pr1.reported, { orders: 2, boxes: 1211 }); ok('relatório do ERP: lê pedidos, junta itens que passam de página e desconta devolução');
+    assert.ok(pr1.orders.every(o => o.cmv === null && o.sale !== null && o.billed === ''));
+    /* Relatório "Geral": traz CMV e data de faturamento, e termina com um resumo por produto que não é item de pedido. */
+    const gHead = y => line(y, [31, 'Pedido'], [74, 'Data'], [130, 'Cliente'], [336, 'Vendedor'], [440, 'Total'], [467, 'Retirado por'], [618, 'Faturado em'], [680, 'Empresa'], [741, 'CMV'], [776, 'Margem']);
+    const gOrd = (y, n, cli, total, bill) => line(y, [31, n], [74, '09/12/2026'], [130, cli], [336, 'SÃO PAULO'], [423, total], [467, 'DEP'], [593, '0'], ...(bill ? [[618, bill]] : []), [680, '2'], [725, '1.800,0'], [776, '30,0000']);
+    const gIt = (y, c, q, unit, tot, dev, cmv) => line(y, [40, c], [84, 'DOCE 2X35X90G'], [417, q], [474, unit], [513, tot], [597, dev], [630, cmv]);
+    const pr2 = Pedidos.parse([[...gHead(500), ...gOrd(480, '9101', '81-LOJA A', '2.340,00', ''), ...gIt(470, '1', '30,00', '78,00', '2.340,00', '0,00', '1.800,00'), ...gOrd(450, '9102', '82-LOJA B', '1.000,00', '21/12/2026'), ...gIt(440, '1', '10,00', '100,00', '1.000,00', '2,00', '700,00'),
+      ...line(420, [30, 'Quantidade de pedidos'], [130, '2']), ...line(410, [30, 'Quantidade vendida'], [130, '40,00'], [200, 'Quantidade devolvida'], [300, '2,00'])],
+      [...line(500, [30, '2026'], [60, 'DOCE FALEX 30X200G 31'], [300, '158,000'], [360, '67,00'], [420, '10.586,00'], [480, '0,00'])]]);
+    assert.deepStrictEqual(pr2.orders.map(o => [o.number, o.boxes, o.sale, o.cmv, o.billed]), [['9101', 30, 2340, 1800, ''], ['9102', 8, 800, 560, '2026-12-21']]);
+    assert.strictEqual(pr2.boxes, pr2.reported.boxes); ok('relatório geral do ERP: lê venda, CMV e faturamento, e não confunde o resumo de produtos com item de pedido');
+
+    /* viabilidade: a van deve sair? o pedido compensa? */
+    const Viab = require('../public/viabilidade.js');
+    const cst = { fuel: 6, wear: 0.4, food: 100, wage: 200, toll: 20, tax: null, meta: null, kml: { v1: 10, v2: 10 } };
+    const vi = (key, boxes, sale, cmv, detour) => ({ key, client: key, boxes, sale, cmv, detour });
+    const lA = { vehicleId: 'v1', date: '2026-12-29', kmx: 100, items: [vi('a', 100, 8000, 6000, 20), vi('b', 200, 16000, 12000, 30)] };
+    const lB = { vehicleId: 'v2', date: '2026-12-29', kmx: 90, items: [vi('c', 10, 800, 600, 90)] };
+    const vr = Viab.all([lA, lB], cst, 420);
+    assert.strictEqual(Math.round(vr[0].cost), 420); assert.strictEqual(Math.round(vr[0].profit), 5580); assert.strictEqual(vr[0].min, 21); assert.strictEqual(vr[0].level, 'ok');
+    assert.ok(Math.abs(vr[0].items.reduce((t, i) => t + i.profit, 0) - vr[0].profit) < 1e-6);
+    assert.strictEqual(vr[1].level, 'bad'); assert.strictEqual(vr[1].items[0].level, 'bad'); assert.ok(vr[1].min > 10); assert.ok(Math.abs(vr[1].items[0].profit - vr[1].profit) < 1e-6); ok('viabilidade: lucro, mínimo de caixas e a parte de cada pedido somam o lucro da viagem');
+    assert.strictEqual(Viab.all([{ ...lA, items: [vi('a', 100, 8000, 6000, 20), vi('d', 10, 800, 790, 50)] }], cst, 420)[0].items[1].level, 'bad');
+    assert.strictEqual(Viab.all([{ ...lA, items: [vi('a', 100, 8000, 6000, 20), vi('d', 40, 800, 760, 5)] }], cst, 420)[0].items[1].level, 'warn');
+    assert.strictEqual(Viab.all([lA], cst, 250)[0].level, 'bad'); assert.strictEqual(Viab.all([lA], { ...cst, meta: 30 }, 420)[0].level, 'warn'); assert.ok(Viab.all([lA], { ...cst, tax: 10 }, 420)[0].profit < vr[0].profit - 2399);
+    assert.strictEqual(Viab.all([lA, { ...lA }], cst, 420)[0].team, 150); ok('viabilidade: atenção, inviável, capacidade, impostos e equipe dividida entre as viagens do dia');
+    assert.deepStrictEqual(Viab.all([lA], { ...cst, fuel: null, kml: {} }, 420)[0].missing, ['combustível', 'consumo']); assert.strictEqual(Viab.all([{ ...lA, items: [vi('a', 1, 10, null, 1)] }], cst, 420)[0].reason, 'pedidos'); ok('viabilidade: sem custos ou sem CMV não inventa resultado');
+    const tip = Viab.suggest([lA, lB], [{ from: 1, to: 0, kmx: 130, items: [...lA.items, vi('c', 10, 800, 600, 30)] }], cst, 420);
+    assert.strictEqual(tip[0], null); assert.strictEqual(tip[1].to, 0); assert.strictEqual(Math.round(tip[1].gain), 380); ok('viabilidade: sugere juntar a carga que não compensa quando o lucro aumenta');
 
     const pdir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotasp-')), pport = port + 700;
     const pc = (i, lat, lng, o = {}) => ({ id: 'c' + i.toString(16).padStart(4, '0'), code: String(i), name: 'CLIENTE NUMERO ' + i, address: 'Rua ' + i, notes: '', lat, lng, geoStatus: 'ok', approx: false, city: 'X', bairro: '', ...o });
@@ -900,6 +928,22 @@ const fetch = async (url, opt = {}) => {
       assert.ok(q.loads.every(l => l.date === plus(1))); assert.deepStrictEqual(q.loads.map(l => l.vehicleId + l.trip), ['aa011', 'aa012', 'aa021', 'aa022']);
       assert.strictEqual(q.loads.flatMap(l => l.items).find(i => i.code === '1').boxes, 105); ok('planejar: menor número de viagens, sem passar da capacidade, com duas viagens por van no dia');
       assert.deepStrictEqual(q.pending.map(p => p.code).sort(), ['50', '51', '99']); assert.match(q.pending.find(p => p.code === '50').reason, /Fora do alcance/); assert.strictEqual(q.warnings.length, 1); ok('planejar: separa cliente sem cadastro, sem localização ou longe demais e avisa nome diferente');
+      {
+        const vp = (await pa('POST', '/api/plan', { ...body, vans: ['aa01', 'aa02'], days: [plus(1)], orders: [{ ...od(500, 1, 300), sale: 24000, cmv: 18000 }, { ...od(501, 2, 100), sale: 8000, cmv: 6000 }, { ...od(502, 3, 100), sale: 8000, cmv: 6000 }, { ...od(503, 4, 900), sale: 90000, cmv: 45000 }] })).body;
+        const its = vp.loads.flatMap(l => l.items).concat(vp.left); assert.strictEqual(Math.round(its.reduce((t, i) => t + i.sale, 0)), 130000); assert.strictEqual(Math.round(its.reduce((t, i) => t + i.cmv, 0)), 75000);
+        for (const l of vp.loads) { assert.ok(l.items.reduce((t, i) => t + i.detour, 0) <= l.kmx + 1e-6); if (l.items.length === 1) assert.ok(Math.abs(l.items[0].detour - l.kmx) < 1e-6); }
+        assert.ok(vp.joins.every(j => j.from !== j.to && j.items.reduce((t, i) => t + i.boxes, 0) <= 420));
+        const two = { ...body, days: [plus(1)], orders: [od(500, 1, 100), od(501, 2, 100)] }, kk = (await pa('POST', '/api/plan', two)).body.loads.flatMap(l => l.items.map(i => i.key));
+        const sp = (await pa('POST', '/api/plan', { ...two, loads: [{ vehicleId: 'aa01', date: plus(1), trip: 1, keys: [kk[0]] }, { vehicleId: 'aa02', date: plus(1), trip: 1, keys: [kk[1]] }] })).body;
+        assert.deepStrictEqual(sp.joins.map(j => [j.from, j.to, j.items.length]), [[0, 1, 2], [1, 0, 2]]); assert.strictEqual(sp.loads[0].items[0].sale, null); ok('planejar: divide venda e CMV entre as cargas, mede o desvio e calcula as junções possíveis');
+        assert.strictEqual((await pa('GET', '/api/plan/costs')).body.fuel, null);
+        const put = await pa('PUT', '/api/plan/costs', { fuel: 6.5, toll: 24, kml: { aa01: 9, zz: 5 } }); assert.strictEqual(put.status, 200);
+        assert.deepStrictEqual((await pa('PUT', '/api/plan/costs', { toll: null })).body, { fuel: 6.5, wear: null, food: null, wage: null, toll: null, tax: null, meta: null, kml: { aa01: 9 } });
+        assert.strictEqual((await pa('PUT', '/api/plan/costs', { fuel: -1 })).status, 400); assert.ok(!('planCosts' in (await pa('GET', '/api/state')).body));
+        await pa('POST', '/api/users', { login: 'Olheiro', password: 'senha-olheiro', role: 'consulta' });
+        for (const [who, pw] of [['Olheiro', 'senha-olheiro'], ['Ana', 'senha-da-ana']]) { const lg = await loginAt(pb, who, pw); if (who === 'Olheiro') assert.strictEqual(lg.status, 200); assert.ok([401, 403].includes((await rawFetch(pb + '/api/plan/costs', { headers: { Cookie: lg.cookie } })).status)); }
+        ok('custos da viagem: guardados, validados e só para o administrador');
+      }
       const big = (await pa('POST', '/api/plan', { ...body, orders: [od(400, 2, 900)] })).body; assert.deepStrictEqual(big.loads.map(l => l.boxes).sort(), [420, 420, 60].sort()); assert.ok(big.loads.some(l => l.level === 'bad')); ok('planejar: pedido maior que a van é dividido, e carga muito vazia não é recomendada');
       const long = (await pa('POST', '/api/plan', { ...body, workH: 2, days: [plus(1)] })).body; assert.ok(long.loads.some(l => /jornada/.test(l.why.join()))); ok('planejar: avisa quando o dia da van passa da jornada');
       const few = (await pa('POST', '/api/plan', { ...body, vans: ['aa01'], days: [plus(1)] })).body; assert.strictEqual(few.loads.length, 2); assert.ok(few.left.length > 0); ok('planejar: o que não cabe nos dias escolhidos fica listado');

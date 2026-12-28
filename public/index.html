@@ -109,9 +109,10 @@
       <div class="panel" id="p-plan" role="tabpanel" aria-labelledby="t-plan" hidden>
         <div class="card">
           <h3>1. Relatório de pedidos (PDF)</h3>
-          <p class="hint">Use o relatório "Pedidos de Venda Não faturados" do ERP. Pode escolher mais de um; pedido repetido conta uma vez só.</p>
+          <p class="hint">Use o relatório "Pedidos de Venda" do ERP. Com o CMV no relatório, o Rastro mostra se cada saída e cada pedido compensa. Pode escolher mais de um arquivo; pedido repetido conta uma vez só.</p>
           <div class="field"><label for="pl-file">Arquivo PDF</label><input id="pl-file" type="file" accept=".pdf,application/pdf" multiple></div>
           <p id="pl-read" class="hint" role="status"></p>
+          <div class="checks" id="pl-billed" hidden><label><input type="checkbox" id="pl-open" checked> <span id="pl-opent"></span></label></div>
         </div>
         <form class="card" id="pl-form" hidden>
           <h3>2. Vans e dias</h3>
@@ -128,6 +129,11 @@
           <p class="hint">O tempo soma a estrada com 30% de trânsito, os minutos por parada, 10 min a cada 100 caixas descarregadas e 30 min para carregar entre as viagens.</p>
           <button class="btn primary" id="pl-go" type="submit">Gerar proposta</button>
         </form>
+        <details class="card plcost" id="pl-costs">
+          <summary><h3>3. Custos da viagem</h3><span class="hint" id="pl-costsum"></span></summary>
+          <div class="plcosts" id="pl-costf"></div>
+          <p class="hint">Fica guardado para as próximas semanas. Só o administrador vê estes valores. Combustível e consumo são obrigatórios; o que ficar vazio conta como zero.</p>
+        </details>
         <div id="pl-out" class="plout"></div>
       </div>
 
@@ -358,6 +364,7 @@
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="/clean.js"></script>
 <script src="/pedidos.js"></script>
+<script src="/viabilidade.js"></script>
 <script src="/app.js"></script>
 <script src="/pwa.js" defer></script>
 </body>

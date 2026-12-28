@@ -165,7 +165,7 @@ Entregas criadas antes desta versão entraram no dia em que o sistema foi atuali
 
 ## Planejar a semana pelo relatório de pedidos (PDF)
 Aba **Planejar**:
-1. Escolha o PDF do relatório **"Pedidos de Venda Não faturados"** do ERP (um ou mais). O painel lê número, data, código do cliente e caixas de cada pedido, soma os itens e confere com o total impresso no fim do relatório. O arquivo é lido no seu navegador e não é guardado.
+1. Escolha o PDF do relatório **"Pedidos de Venda"** do ERP, "Não faturados" ou "Geral" (um ou mais). No Geral, vem marcada a opção **Planejar só os não faturados**. O painel lê número, data, código do cliente, caixas, venda e CMV de cada pedido, soma os itens e confere com o total impresso no fim do relatório. O arquivo é lido no seu navegador e não é guardado.
 2. Confira vans, dias, caixas por viagem (padrão 420), viagens por van por dia (padrão 2) e a jornada, e aperte **Gerar proposta**.
 3. Cada carga mostra van, dia, viagem, clientes na ordem da rota, caixas, ocupação, espaço livre, km, tempo e a avaliação. Use **Mover…** para trocar um cliente de carga; as contas são refeitas.
 4. **Enviar para o painel** cria as entregas, com a rota e a lista do motorista separadas por viagem.
@@ -173,10 +173,18 @@ Aba **Planejar**:
 Como as cargas são montadas:
 - Primeiro, o menor número de viagens que comporta as caixas (melhor ocupação); depois, a combinação que roda menos. Os pedidos do mesmo cliente vão juntos, e os mais antigos saem antes. Pedido maior que a van é dividido.
 - Duas viagens no mesmo dia só quando cabem na jornada: estrada com 30% de trânsito, minutos por parada, 10 min a cada 100 caixas e 30 min para carregar entre as viagens.
-- **Viável:** 80% de ocupação ou mais. **Com atenção:** de 60% a 80%, ou o dia da van passa da jornada. **Não recomendada:** abaixo de 60%, acima da capacidade ou mais viagens que o máximo.
+- Selo da carga. **Boa ocupação:** 80% ou mais. **Ocupação ou jornada:** de 60% a 80%, ou o dia da van passa da jornada. **Ajustar carga:** abaixo de 60%, acima da capacidade ou mais viagens que o máximo.
 - Ficam **fora do plano**, com o motivo: cliente que não está no cadastro, sem localização ou longe demais do depósito (padrão 200 km em linha reta).
 - Pedido que já virou entrega não é planejado de novo. Para refazer, marque **Replanejar pedidos que já estão no painel e ainda não saíram**.
 - "Otimizar rotas" não mexe nos veículos com cargas planejadas.
+
+### Viabilidade: a van deve sair? o pedido compensa?
+Preencha **3. Custos da viagem** na aba Planejar (consumo de cada veículo, combustível, desgaste, equipe, pedágio, impostos e lucro mínimo). Os valores ficam guardados e só o administrador os vê. A conta usa só o custo operacional:
+- **Margem** = venda − CMV − impostos e comissão. **Custo** = km × (combustível ÷ consumo + desgaste) + equipe + pedágio. Se a van faz mais de uma viagem no dia, as viagens dividem o custo da equipe.
+- **Van:** *viável* quando o lucro chega ao mínimo (10% da venda, se você não mudar); *atenção* quando dá lucro abaixo disso; *inviável* quando dá prejuízo ou passa da capacidade. Mostra também o mínimo de caixas para a viagem se pagar.
+- **Pedido:** paga o próprio desvio e a parte dele no custo de a van sair, dividido pelas caixas. *Atenção* também quando paga o desvio, mas não a parte dele: só vale junto de outros. *Inviável* quando não paga nem o desvio, ou está sozinho e não paga a saída.
+- Quando uma saída não é viável, o painel sugere juntar com outra carga se couber na van e na jornada e se o lucro total aumentar.
+- Sem combustível, consumo, venda ou CMV, aparece "Sem cálculo". O que mais estiver vazio conta como zero.
 
 ## Entregas do dia (página do motorista)
 Ao entrar com o login dele, o motorista abre a página **Entregas do dia**, feita para o celular:
