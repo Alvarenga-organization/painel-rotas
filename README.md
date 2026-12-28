@@ -179,12 +179,12 @@ Como as cargas são montadas:
 - "Otimizar rotas" não mexe nos veículos com cargas planejadas.
 
 ### Viabilidade: a van deve sair? o pedido compensa?
-Preencha **3. Custos da viagem** na aba Planejar (consumo de cada veículo, combustível, desgaste, equipe, pedágio, impostos e lucro mínimo). Os valores ficam guardados e só o administrador os vê. A conta usa só o custo operacional:
-- **Margem** = venda − CMV − impostos e comissão. **Custo** = km × (combustível ÷ consumo + desgaste) + equipe + pedágio. Se a van faz mais de uma viagem no dia, as viagens dividem o custo da equipe.
+Preencha **3. Custos da viagem** na aba Planejar (consumo de cada veículo, combustível, desgaste, pedágio, impostos e lucro mínimo). Os valores ficam guardados e só o administrador os vê. A conta usa só o custo operacional:
+- **Margem** = venda − CMV − impostos e comissão. **Custo** = km × (combustível ÷ consumo + desgaste) + equipe + pedágio. A equipe é a soma da diária e do salário por dia dos **funcionários** ligados à van; os motoristas informados na Frota entram no cadastro sozinhos, com os valores vazios. Se a van faz mais de uma viagem no dia, as viagens dividem o custo da equipe.
 - **Van:** *viável* quando o lucro chega ao mínimo (10% da venda, se você não mudar); *atenção* quando dá lucro abaixo disso; *inviável* quando dá prejuízo ou passa da capacidade. Mostra também o mínimo de caixas para a viagem se pagar.
 - **Pedido:** paga o próprio desvio e a parte dele no custo de a van sair, dividido pelas caixas. *Atenção* também quando paga o desvio, mas não a parte dele: só vale junto de outros. *Inviável* quando não paga nem o desvio, ou está sozinho e não paga a saída.
 - Quando uma saída não é viável, o painel sugere juntar com outra carga se couber na van e na jornada e se o lucro total aumentar.
-- Sem combustível, consumo, venda ou CMV, aparece "Sem cálculo". O que mais estiver vazio conta como zero.
+- Sem combustível, consumo, venda ou CMV, aparece "Sem cálculo". O que mais estiver vazio conta como zero, e a carga avisa "Conta incompleta" com o que falta.
 
 ## Entregas do dia (página do motorista)
 Ao entrar com o login dele, o motorista abre a página **Entregas do dia**, feita para o celular:

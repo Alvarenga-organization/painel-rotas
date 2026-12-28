@@ -231,6 +231,17 @@ table.tbl td:first-child{min-width:90px}
 .plcrow small{font-size:12px}
 .plcrow input{width:96px;min-height:44px;flex:none;text-align:right;font:600 16px var(--f-mono)}
 .plcrow input[aria-invalid=true]{border-color:var(--alta)}
+.staff{border-top:1px solid var(--line);padding-top:12px;margin:4px 0 10px;display:grid;gap:8px}
+.staff h3{margin:0}
+.staffrow{display:grid;gap:8px;padding:12px 0;border-bottom:1px solid var(--line)}
+.staffh{display:flex;align-items:center;gap:12px}
+.staffh input{font:600 15px var(--f-display);min-height:44px}
+.staffh .linkbtn{flex:none;min-height:44px;color:var(--alta)}
+.staffrow .field input{text-align:right;font:600 16px var(--f-mono)}
+.staffrow .field input::placeholder{font:400 13px var(--f-body)}
+.staffrow .field input,.staffrow select{min-height:44px}
+.staffrow input[aria-invalid=true]{border-color:var(--alta)}
+#pl-staffnew input{flex:1}
 .tx-ok{color:var(--good)}.tx-warn{color:var(--warn)}.tx-bad{color:var(--alta)}.tx-none{color:var(--muted)}
 .vsummary{display:grid;gap:2px;border-top:2px solid var(--ink);padding-top:12px}
 .vsummary h3{margin:12px 0 2px}

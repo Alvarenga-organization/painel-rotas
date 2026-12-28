@@ -892,7 +892,7 @@ const fetch = async (url, opt = {}) => {
 
     /* viabilidade: a van deve sair? o pedido compensa? */
     const Viab = require('../public/viabilidade.js');
-    const cst = { fuel: 6, wear: 0.4, food: 100, wage: 200, toll: 20, tax: null, meta: null, kml: { v1: 10, v2: 10 } };
+    const cst = { fuel: 6, wear: 0.4, toll: 20, tax: null, meta: null, kml: { v1: 10, v2: 10 }, staff: [{ name: 'Ana', vehicleId: 'v1', daily: 60, wage: 140 }, { name: 'Bia', vehicleId: 'v1', daily: 40, wage: 60 }, { name: 'Caio', vehicleId: 'v2', daily: 100, wage: 200 }, { name: 'Dora', vehicleId: '', daily: 999, wage: 999 }] };
     const vi = (key, boxes, sale, cmv, detour) => ({ key, client: key, boxes, sale, cmv, detour });
     const lA = { vehicleId: 'v1', date: '2026-12-29', kmx: 100, items: [vi('a', 100, 8000, 6000, 20), vi('b', 200, 16000, 12000, 30)] };
     const lB = { vehicleId: 'v2', date: '2026-12-29', kmx: 90, items: [vi('c', 10, 800, 600, 90)] };
@@ -905,13 +905,14 @@ const fetch = async (url, opt = {}) => {
     assert.strictEqual(Viab.all([lA], cst, 250)[0].level, 'bad'); assert.strictEqual(Viab.all([lA], { ...cst, meta: 30 }, 420)[0].level, 'warn'); assert.ok(Viab.all([lA], { ...cst, tax: 10 }, 420)[0].profit < vr[0].profit - 2399);
     assert.strictEqual(Viab.all([lA, { ...lA }], cst, 420)[0].team, 150); ok('viabilidade: atenção, inviável, capacidade, impostos e equipe dividida entre as viagens do dia');
     assert.deepStrictEqual(Viab.all([lA], { ...cst, fuel: null, kml: {} }, 420)[0].missing, ['combustível', 'consumo']); assert.strictEqual(Viab.all([{ ...lA, items: [vi('a', 1, 10, null, 1)] }], cst, 420)[0].reason, 'pedidos'); ok('viabilidade: sem custos ou sem CMV não inventa resultado');
+    assert.deepStrictEqual(Viab.blanks(cst, 'v1'), []); assert.deepStrictEqual(Viab.blanks({ ...cst, toll: null, staff: [{ name: 'Ana', vehicleId: 'v1', daily: 0, wage: null }] }, 'v1'), ['salário de Ana', 'pedágio']); assert.deepStrictEqual(Viab.blanks({ ...cst, staff: [] }, 'v1'), ['funcionário nesta van']); ok('viabilidade: soma a equipe de cada van e avisa o que ainda está vazio');
     const tip = Viab.suggest([lA, lB], [{ from: 1, to: 0, kmx: 130, items: [...lA.items, vi('c', 10, 800, 600, 30)] }], cst, 420);
     assert.strictEqual(tip[0], null); assert.strictEqual(tip[1].to, 0); assert.strictEqual(Math.round(tip[1].gain), 380); ok('viabilidade: sugere juntar a carga que não compensa quando o lucro aumenta');
 
     const pdir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotasp-')), pport = port + 700;
     const pc = (i, lat, lng, o = {}) => ({ id: 'c' + i.toString(16).padStart(4, '0'), code: String(i), name: 'CLIENTE NUMERO ' + i, address: 'Rua ' + i, notes: '', lat, lng, geoStatus: 'ok', approx: false, city: 'X', bairro: '', ...o });
     fs.writeFileSync(path.join(pdir, 'data.json'), JSON.stringify({
-      vehicles: [{ id: 'aa01', name: 'Van A', token: 'a'.repeat(24), active: true, kind: 'van', status: 'livre' }, { id: 'aa02', name: 'Van B', token: 'b'.repeat(24), active: true, kind: 'van', status: 'livre' }],
+      vehicles: [{ id: 'aa01', name: 'Van A', driver: 'RUI MOTTA', token: 'a'.repeat(24), active: true, kind: 'van', status: 'livre' }, { id: 'aa02', name: 'Van B', token: 'b'.repeat(24), active: true, kind: 'van', status: 'livre' }],
       depots: [{ id: 'dd01', name: 'Matriz', address: 'M', lat: -23.4, lng: -47.0, label: 'M' }], deliveries: [],
       clients: [...Array.from({ length: 16 }, (_, i) => pc(i + 1, -23.4 - (i % 4) * 0.02 - (i > 7 ? 0.3 : 0), -46.8 + (i % 3) * 0.02)), pc(50, -11.8, -55.5), pc(51, null, null, { geoStatus: 'falhou' }), pc(52, -23.5, -46.9, { name: 'FULANO BELTRANO' })]
     }));
@@ -938,8 +939,13 @@ const fetch = async (url, opt = {}) => {
         assert.deepStrictEqual(sp.joins.map(j => [j.from, j.to, j.items.length]), [[0, 1, 2], [1, 0, 2]]); assert.strictEqual(sp.loads[0].items[0].sale, null); ok('planejar: divide venda e CMV entre as cargas, mede o desvio e calcula as junções possíveis');
         assert.strictEqual((await pa('GET', '/api/plan/costs')).body.fuel, null);
         const put = await pa('PUT', '/api/plan/costs', { fuel: 6.5, toll: 24, kml: { aa01: 9, zz: 5 } }); assert.strictEqual(put.status, 200);
-        assert.deepStrictEqual((await pa('PUT', '/api/plan/costs', { toll: null })).body, { fuel: 6.5, wear: null, food: null, wage: null, toll: null, tax: null, meta: null, kml: { aa01: 9 } });
+        assert.deepStrictEqual((await pa('PUT', '/api/plan/costs', { toll: null })).body, { fuel: 6.5, wear: null, toll: null, tax: null, meta: null, kml: { aa01: 9 }, staff: (await pa('GET', '/api/plan/costs')).body.staff });
         assert.strictEqual((await pa('PUT', '/api/plan/costs', { fuel: -1 })).status, 400); assert.ok(!('planCosts' in (await pa('GET', '/api/state')).body));
+        let st = (await pa('GET', '/api/plan/costs')).body.staff; assert.deepStrictEqual(st.map(({ id, ...x }) => x), [{ name: 'Rui Motta', role: 'motorista', vehicleId: 'aa01', daily: null, wage: null }]);
+        st = (await pa('POST', '/api/plan/staff', { name: 'Lia', role: 'auxiliar' })).body.staff; assert.strictEqual(st.length, 2);
+        st = (await pa('PUT', '/api/plan/staff/' + st[1].id, { daily: 80.5, vehicleId: 'aa01' })).body.staff; assert.deepStrictEqual([st[1].daily, st[1].wage, st[1].vehicleId, st[1].role], [80.5, null, 'aa01', 'auxiliar']);
+        assert.strictEqual((await pa('PUT', '/api/plan/staff/' + st[1].id, { wage: -5 })).status, 400); assert.strictEqual((await pa('POST', '/api/plan/staff', { name: ' ' })).status, 400); assert.strictEqual((await pa('PUT', '/api/plan/staff/nada', {})).status, 404);
+        assert.strictEqual((await pa('DELETE', '/api/plan/staff/' + st[1].id)).body.staff.length, 1); assert.ok(!('staff' in (await pa('GET', '/api/state')).body)); ok('funcionários: motoristas da frota entram sozinhos, com valores vazios; cadastra, muda e exclui');
         await pa('POST', '/api/users', { login: 'Olheiro', password: 'senha-olheiro', role: 'consulta' });
         for (const [who, pw] of [['Olheiro', 'senha-olheiro'], ['Ana', 'senha-da-ana']]) { const lg = await loginAt(pb, who, pw); if (who === 'Olheiro') assert.strictEqual(lg.status, 200); assert.ok([401, 403].includes((await rawFetch(pb + '/api/plan/costs', { headers: { Cookie: lg.cookie } })).status)); }
         ok('custos da viagem: guardados, validados e só para o administrador');
