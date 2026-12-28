@@ -1016,7 +1016,7 @@ const planOrders = () => ($('#pl-open').checked ? plOrders.filter(o => !o.billed
 
 /* Custos da viagem: guardados no servidor, só para o administrador. */
 let plCosts = null, plCostT = null, plCostSeq = 0;
-const COST_ROWS = [['fuel', 'Combustível', 'R$ por litro'], ['wear', 'Desgaste', 'R$ por km: pneu, óleo, manutenção'], ['food', 'Alimentação da equipe', 'R$ por van, por dia'], ['wage', 'Salário da equipe', 'R$ por van, por dia'], ['toll', 'Pedágio', 'R$ por viagem'], ['tax', 'Impostos e comissão', '% da venda, se não estiver no CMV'], ['meta', 'Lucro mínimo', '% da venda para ser viável. Vazio: 10%']];
+const COST_ROWS = [['fuel', 'Combustível', 'R$ por litro'], ['wear', 'Desgaste', 'R$ por km: pneu, óleo, manutenção'], ['toll', 'Pedágio', 'R$ por viagem'], ['tax', 'Impostos e comissão', '% da venda, se não estiver no CMV'], ['meta', 'Lucro mínimo', '% da venda para ser viável. Vazio: 10%']];
 const brl = (x, c = 0) => (Math.round(x * 10 ** c) < 0 ? '−' : '') + 'R$ ' + Math.abs(x).toLocaleString('pt-BR', { minimumFractionDigits: c, maximumFractionDigits: c });
 /* "6,50", "6.50" e "1.250,00" viram número; vazio vira null; texto inválido, undefined. */
 function readNum(s) { let t = String(s).trim(); if (!t) return null; if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); return /^\d+(\.\d+)?$/.test(t) ? Number(t) : undefined; }
@@ -1034,15 +1034,44 @@ function renderCosts() {
     box.replaceChildren(...S.vehicles.map(v => row('pc-k-' + v.id, 'Consumo: ' + v.name, 'km por litro', plCosts.kml[v.id], x => { plCosts.kml[v.id] = x; })),
       ...COST_ROWS.map(([k, name, tip]) => row('pc-' + k, name, tip, plCosts[k], x => { plCosts[k] = x; })));
   }
-  costSummary();
+  renderStaff(); costSummary();
 }
+/* Funcionários: cada campo é salvo ao mudar. */
+function renderStaff() {
+  const box = $('#pl-staff'), key = JSON.stringify([plCosts.staff.map(s => s.id), S.vehicles.map(v => v.id + v.name)]);
+  if (box.dataset.k === key) return;
+  box.dataset.k = key;
+  const pick = (s, k, label, opts) => h('div', { class: 'field' }, h('label', { for: 'ps-' + k + s.id }, label), h('select', { id: 'ps-' + k + s.id, onchange: e => saveStaff(s, { [k]: e.target.value }) }, opts.map(([v, t]) => h('option', { value: v, selected: v === s[k] }, t))));
+  const money = (s, k, label) => h('div', { class: 'field' }, h('label', { for: 'ps-' + k + s.id }, label), h('input', { id: 'ps-' + k + s.id, type: 'text', inputmode: 'decimal', autocomplete: 'off', placeholder: 'R$ por dia', value: showNum(s[k]),
+    onchange: e => { const x = readNum(e.target.value); e.target.setAttribute('aria-invalid', String(x === undefined)); if (x === undefined) return toast('Digite só o valor, por exemplo 80 ou 80,50.'); saveStaff(s, { [k]: x }); } }));
+  box.replaceChildren(...plCosts.staff.map(s => h('div', { class: 'staffrow' },
+    h('div', { class: 'staffh' }, h('input', { type: 'text', value: s.name, maxlength: 60, 'aria-label': 'Nome', onchange: e => { if (!e.target.value.trim()) { e.target.value = s.name; return; } saveStaff(s, { name: e.target.value }); } }),
+      h('button', { class: 'linkbtn', type: 'button', 'aria-label': 'Excluir ' + s.name, onclick: () => removeStaff(s) }, 'Excluir')),
+    h('div', { class: 'two' }, pick(s, 'role', 'Função', [['motorista', 'Motorista'], ['auxiliar', 'Auxiliar']]), pick(s, 'vehicleId', 'Vai em', [['', 'Nenhum veículo'], ...S.vehicles.map(v => [v.id, v.name])]),
+      money(s, 'daily', 'Diária'), money(s, 'wage', 'Salário')))),
+    plCosts.staff.length ? '' : h('p', { class: 'hint' }, 'Nenhum funcionário cadastrado.'));
+}
+const staffDone = r => { plCosts.staff = r.staff; renderStaff(); costSummary(); renderPlan(); };
+async function saveStaff(s, change) {
+  try { const r = await api('PUT', '/api/plan/staff/' + s.id, change); Object.assign(s, r.staff.find(x => x.id === s.id)); costSummary(); renderPlan(); }
+  catch (e) { toast('Não salvo: ' + e.message); }
+}
+async function removeStaff(s) {
+  if (!confirm('Excluir ' + s.name + ' do cadastro de funcionários?')) return;
+  try { staffDone(await api('DELETE', '/api/plan/staff/' + s.id)); } catch (e) { toast(e.message); }
+}
+$('#pl-staffnew').addEventListener('submit', async e => {
+  e.preventDefault(); const f = $('#pl-staffname');
+  try { staffDone(await api('POST', '/api/plan/staff', { name: f.value, role: 'auxiliar' })); f.value = ''; toast('Funcionário cadastrado. Escolha a função, o veículo e os valores.'); } catch (x) { toast(x.message); }
+});
 function costSummary() {
-  const c = plCosts, empty = COST_ROWS.filter(([k]) => ['wear', 'food', 'wage', 'toll'].includes(k) && c[k] === null).map(r => r[1].toLowerCase());
+  const c = plCosts, empty = COST_ROWS.filter(([k]) => ['wear', 'toll'].includes(k) && c[k] === null).map(r => r[1].toLowerCase());
+  if (!c.staff.length || c.staff.some(s => s.vehicleId && (s.daily === null || s.wage === null))) empty.push('diária ou salário');
   $('#pl-costsum').textContent = c.fuel ? 'Litro a ' + brl(c.fuel, 2) + '. ' + (empty.length ? 'Ainda vazio: ' + empty.join(', ') + '.' : 'Toque para mudar.') : 'Preencha para ver se cada saída compensa.';
 }
 async function saveCosts() {
   const seq = ++plCostSeq;
-  try { await api('PUT', '/api/plan/costs', plCosts); if (seq === plCostSeq) renderPlan(); } catch (e) { toast('Custos não salvos: ' + e.message); }
+  try { await api('PUT', '/api/plan/costs', { ...plCosts, staff: undefined }); if (seq === plCostSeq) renderPlan(); } catch (e) { toast('Custos não salvos: ' + e.message); }
 }
 function renderPlanForm() {
   const vb = $('#pl-vans'), key = S.vehicles.map(v => v.id + v.name + v.kind + v.active).join();
@@ -1085,13 +1114,15 @@ function viabBox(l, r, tip) {
   if (r.level === 'none') return h('p', { class: 'hint warn' }, 'Viabilidade: ' + noneText(r));
   const title = r.over ? '✕ Passa da capacidade da van' : { ok: '✓ Viável: pode sair', warn: '! Atenção: sobra pouco', bad: '✕ Inviável: não compensa sair' }[r.level];
   const text = r.over ? 'Tire ' + (r.boxes - plan.cap) + ' caixas desta viagem.' : r.min === null ? 'Esta carga não deixa margem.' : r.profit < 0 ? 'Leva ' + fmtInt(r.boxes) + ' caixas e precisa de ' + fmtInt(r.min) + '. Faltam ' + fmtInt(Math.max(1, r.min - r.boxes)) + '.' : 'Se paga com ' + fmtInt(r.min) + ' caixas e leva ' + fmtInt(r.boxes) + '.';
+  const gaps = Viab.blanks(plCosts, l.vehicleId), team = Viab.crew(plCosts, l.vehicleId).map(s => s.name).join(', ');
   const key = l.vehicleId + l.date + l.trip, line = (name, v, b) => h('div', { class: b ? 'b' : '' }, h('span', {}, name), h('span', {}, brl(v, 2)));
   return h('div', { class: 'viab' },
     h('div', { class: 'verdict ' + r.level }, h('b', {}, title), h('span', {}, text)),
     h('div', { class: 'vprofit' }, h('span', { class: 'hint' }, 'Lucro operacional da viagem'), h('b', { class: 'tx-' + (r.profit < 0 ? 'bad' : r.level) }, brl(r.profit))),
+    gaps.length ? h('p', { class: 'hint warn' }, 'Conta incompleta, o lucro real é menor. Falta: ' + gaps.join(', ') + '.') : null,
     tip ? h('button', { class: 'btn primary vtip', type: 'button', onclick: () => joinLoads(plan.loads.indexOf(l), tip.to) }, 'Juntar com ' + loadName(plan.loads[tip.to]) + ': ' + brl(tip.gain) + ' a mais de lucro') : null,
     h('details', { open: plOpen.has(key), ontoggle: e => { if (e.target.open) plOpen.add(key); else plOpen.delete(key); } }, h('summary', {}, 'Ver a conta'),
-      h('div', { class: 'vsum' }, line('Margem das caixas', r.margin, true), line('Combustível, ' + fmtKm(l.kmx), -r.fuel), line('Desgaste', -r.wear), line('Equipe', -r.team), line('Pedágio', -r.toll), line('Lucro operacional', r.profit, true))));
+      h('div', { class: 'vsum' }, line('Margem das caixas', r.margin, true), line('Combustível, ' + fmtKm(l.kmx), -r.fuel), line('Desgaste', -r.wear), line('Equipe' + (team ? ': ' + team : ''), -r.team), line('Pedágio', -r.toll), line('Lucro operacional', r.profit, true))));
 }
 /* Junta duas cargas numa só e refaz as contas. */
 function joinLoads(from, to) {

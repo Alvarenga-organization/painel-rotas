@@ -1823,16 +1823,29 @@ async function planWeek(b) {
   return { cap, depot: depot.name, loads: out, joins, left: left.map(pub), pending, already, warnings, estimated: mx.estimated, totals: { orders: rows.size, boxes, loads: out.length, pct: out.length ? Math.round(boxes / (cap * out.length) * 1000) / 10 : 0, days: new Set(out.map(l => l.date)).size, pendingBoxes: pending.reduce((t, x) => t + x.boxes, 0) } };
 }
 /* Custos da viagem, usados na viabilidade. Ficam fora do estado enviado às páginas: só o administrador lê e muda. */
-const COST_FIELDS = { fuel: 100, wear: 100, food: 1e5, wage: 1e5, toll: 1e5, tax: 100, meta: 100 };
+const COST_FIELDS = { fuel: 100, wear: 100, toll: 1e5, tax: 100, meta: 100 };
 const costNum = (v, max) => { const x = v === '' || v === null || v === undefined ? null : num(v); if (x === null) return null; if (x < 0 || x > max) throw new HttpError(400, 'Valor de custo inválido.'); return x; };
-function planCosts() { const c = db.planCosts || {}; return { ...Object.fromEntries(Object.keys(COST_FIELDS).map(k => [k, c[k] === undefined ? null : c[k]])), kml: { ...(c.kml || {}) } }; }
+function planCosts() { const c = db.planCosts || {}; return { ...Object.fromEntries(Object.keys(COST_FIELDS).map(k => [k, c[k] === undefined ? null : c[k]])), kml: { ...(c.kml || {}) }, staff: db.staff }; }
 function savePlanCosts(b) {
   const next = planCosts();
   for (const [k, max] of Object.entries(COST_FIELDS)) if (b[k] !== undefined) next[k] = costNum(b[k], max);
   if (b.kml && typeof b.kml === 'object') for (const v of db.vehicles) if (b.kml[v.id] !== undefined) next.kml[v.id] = costNum(b.kml[v.id], 100);
   for (const id of Object.keys(next.kml)) if (next.kml[id] === null || !db.vehicles.some(v => v.id === id)) delete next.kml[id];
-  db.planCosts = next; persist();
-  return next;
+  delete next.staff; db.planCosts = next; persist();
+  return planCosts();
+}
+/* Funcionários das entregas: diária e salário por dia. Também só para o administrador. */
+const STAFF_ROLES = ['motorista', 'auxiliar'];
+function saveStaff(b, s) {
+  const name = b.name === undefined && s ? s.name : str(b.name, 60).trim();
+  if (!name) throw new HttpError(400, 'Informe o nome do funcionário.');
+  if (b.vehicleId && !db.vehicles.some(v => v.id === b.vehicleId)) throw new HttpError(400, 'Veículo não encontrado.');
+  const old = s || { id: uid(), role: 'motorista', vehicleId: '', daily: null, wage: null };
+  const next = { ...old, name, role: STAFF_ROLES.includes(b.role) ? b.role : old.role, vehicleId: b.vehicleId === undefined ? old.vehicleId : str(b.vehicleId, 40),
+    daily: b.daily === undefined ? old.daily : costNum(b.daily, 1e5), wage: b.wage === undefined ? old.wage : costNum(b.wage, 1e5) };
+  if (s) Object.assign(s, next); else { if (db.staff.length >= 200) throw new HttpError(400, 'Limite de funcionários atingido.'); db.staff.push(next); }
+  persist();
+  return planCosts();
 }
 /* Transforma a proposta em entregas do painel, uma por cliente em cada viagem. */
 function applyPlan(b) {
@@ -2229,6 +2242,12 @@ async function adminApi(req, res, url, p, ses) {
   if (p === '/api/plan' && m === 'POST') return json(res, 200, await planWeek(await readBody(req, 3e6)));
   if (p === '/api/plan/costs' && m === 'GET') return json(res, 200, planCosts());
   if (p === '/api/plan/costs' && m === 'PUT') return json(res, 200, savePlanCosts(await readBody(req)));
+  if (p === '/api/plan/staff' && m === 'POST') return json(res, 200, saveStaff(await readBody(req)));
+  if ((mm = p.match(/^\/api\/plan\/staff\/([\w-]+)$/)) && (m === 'PUT' || m === 'DELETE')) {
+    const s = db.staff.find(x => x.id === mm[1]); if (!s) throw new HttpError(404, 'Funcionário não encontrado.');
+    if (m === 'PUT') return json(res, 200, saveStaff(await readBody(req), s));
+    db.staff = db.staff.filter(x => x !== s); persist(); return json(res, 200, planCosts());
+  }
   if (p === '/api/plan/apply' && m === 'POST') return json(res, 200, applyPlan(await readBody(req, 3e6)));
   if (p === '/api/optimize' && m === 'POST') return json(res, 200, await optimize(dayParam((await readBody(req, 2000)).date)));
   if (p === '/api/day/delete-open' && m === 'POST') {
@@ -2437,6 +2456,8 @@ function migrate() {
   /* Versão com um depósito só: ele vira o depósito principal. */
   if (!Array.isArray(db.depots)) db.depots = [];
   if (!Array.isArray(db.fences)) db.fences = [];
+  /* Primeira vez com o cadastro de funcionários: entram os motoristas já informados na Frota, com os valores vazios. */
+  if (!Array.isArray(db.staff)) db.staff = (db.vehicles || []).filter(v => v.driver).map(v => ({ id: uid(), name: v.driver.toLocaleLowerCase('pt-BR').replace(/(^|\s)\S/g, x => x.toLocaleUpperCase('pt-BR')), role: 'motorista', vehicleId: v.id, daily: null, wage: null }));
   if (!db.depots.length && db.depot && validLat(num(db.depot.lat)) && validLng(num(db.depot.lng))) db.depots.push({ id: uid(), name: 'Depósito principal', address: db.depot.address || '', lat: db.depot.lat, lng: db.depot.lng, label: db.depot.label || db.depot.address || '' });
   delete db.depot;
   if (!Array.isArray(db.users)) db.users = [];

@@ -14,6 +14,18 @@
   /* O que falta preencher para dar para calcular a carga deste veículo. */
   function missing(c, vehicleId) { const m = []; if (!(c.fuel > 0)) m.push('combustível'); if (!(kmlOf(c, vehicleId) > 0)) m.push('consumo'); return m; }
 
+  /* Equipe que vai na van: diária e salário por dia de cada funcionário ligado a ela. */
+  const crew = (c, vehicleId) => (c.staff || []).filter(s => s.vehicleId === vehicleId);
+  const crewDay = (c, vehicleId) => crew(c, vehicleId).reduce((t, s) => t + val(s.daily) + val(s.wage), 0);
+  /* Custos ainda vazios desta van: contam como zero, então o lucro aparece maior do que é. */
+  function blanks(c, vehicleId) {
+    const out = [], team = crew(c, vehicleId);
+    if (!has(c.wear)) out.push('desgaste');
+    if (!team.length) out.push('funcionário nesta van');
+    for (const s of team) { if (!has(s.daily)) out.push('diária de ' + s.name); if (!has(s.wage)) out.push('salário de ' + s.name); }
+    if (!has(c.toll)) out.push('pedágio');
+    return out;
+  }
   /* trips: viagens da van no dia (dividem o custo da equipe). */
   function load(l, c, cap, trips) {
     const miss = missing(c, l.vehicleId);
@@ -23,7 +35,7 @@
     const tax = val(c.tax) / 100, m = meta(c) / 100, fuelKm = c.fuel / kmlOf(c, l.vehicleId), perKm = fuelKm + val(c.wear);
     const sum = f => l.items.reduce((t, i) => t + f(i), 0);
     const boxes = sum(i => i.boxes), sale = sum(i => i.sale), margin = sum(i => i.sale - i.cmv - i.sale * tax);
-    const fuel = l.kmx * fuelKm, wear = l.kmx * val(c.wear), team = (val(c.food) + val(c.wage)) / Math.max(1, trips), toll = val(c.toll);
+    const fuel = l.kmx * fuelKm, wear = l.kmx * val(c.wear), team = crewDay(c, l.vehicleId) / Math.max(1, trips), toll = val(c.toll);
     const cost = fuel + wear + team + toll, profit = margin - cost, over = boxes > cap;
     const min = margin > 0 ? Math.ceil(cost / (margin / boxes) - 1e-9) : null;
     /* Custo de a van sair, fora os desvios: dividido pelas caixas. */
@@ -59,5 +71,5 @@
       return best;
     });
   }
-  return { load, all, total, suggest, missing, meta, META };
+  return { load, all, total, suggest, missing, blanks, crew, meta, META };
 });
