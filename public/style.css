@@ -220,6 +220,43 @@ table.tbl td:first-child{min-width:90px}
 .tripsep{padding:8px 2px 6px;font-size:13px;color:var(--muted);border-bottom:1px solid var(--line);background:var(--surface2)}
 .tripsep b{color:var(--ink)}
 
+/* viabilidade das cargas */
+.plcost{display:block}
+.plcost>summary{cursor:pointer}
+.plcost>summary h3{display:inline;margin:0}
+.plcost>summary .hint{display:block;margin-top:3px}
+.plcosts{display:grid;margin:8px 0}
+.plcrow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0}
+.plcrow b{display:block;font:500 13px var(--f-body);color:var(--ink)}
+.plcrow small{font-size:12px}
+.plcrow input{width:96px;min-height:44px;flex:none;text-align:right;font:600 16px var(--f-mono)}
+.plcrow input[aria-invalid=true]{border-color:var(--alta)}
+.tx-ok{color:var(--good)}.tx-warn{color:var(--warn)}.tx-bad{color:var(--alta)}.tx-none{color:var(--muted)}
+.vsummary{display:grid;gap:2px;border-top:2px solid var(--ink);padding-top:12px}
+.vsummary h3{margin:12px 0 2px}
+.vtotal{font:700 32px/1.1 var(--f-display);font-variant-numeric:tabular-nums}
+.vline{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
+.vline b{font-weight:600;white-space:nowrap}
+.vcount{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:4px}
+.vcount div{border-top:3px solid var(--good);padding-top:6px}.vcount .warn{border-color:var(--warn)}.vcount .bad{border-color:var(--alta)}
+.vcount b{display:block;font:700 24px/1.1 var(--f-display)}
+.vcount span{font-size:13px;font-weight:600}
+.viab{display:grid;gap:8px}
+.verdict{display:grid;gap:2px;padding:10px 12px;border-radius:6px;color:var(--surface);background:var(--good)}
+.verdict.warn,.vmark.warn{background:var(--warn)}.verdict.bad,.vmark.bad{background:var(--alta)}
+.verdict b{font:700 18px/1.2 var(--f-display)}
+.verdict span{font-size:13px}
+.vprofit{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.vprofit b{font:700 20px/1.1 var(--f-display);font-variant-numeric:tabular-nums;white-space:nowrap}
+.vtip{justify-content:flex-start;text-align:left;font-weight:600;min-height:44px}
+.viab summary{cursor:pointer;color:var(--accent-text);font-size:13px;padding:4px 0}
+.vsum{display:grid;gap:4px;font-size:13px;font-variant-numeric:tabular-nums;padding:4px 0}
+.vsum div{display:flex;justify-content:space-between;gap:12px}.vsum .b{font-weight:600}
+.vwhy{font-size:12.5px;margin-top:3px}
+.plval{display:grid;justify-items:end;align-content:start;gap:4px}
+.plval>b{font:600 13px var(--f-mono);white-space:nowrap}
+.vmark{font:600 12px var(--f-body);padding:3px 8px;border-radius:5px;color:var(--surface);background:var(--good);white-space:nowrap}
+
 /* usuário conectado */
 .me{display:inline-flex;align-items:center;gap:8px;font-size:13px}
 
